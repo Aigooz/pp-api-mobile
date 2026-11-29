@@ -166,14 +166,27 @@ try {
     for (const theme of themes) {
       await page.evaluate(theme => AppTheme.set(theme, true), theme);
       const id = `${size.width}x${size.height}-${theme}`;
-      for (const route of ['home', 'plaza', 'rankings', 'channel-status', 'keys', 'usage', 'purchase', 'subscriptions', 'orders', 'me', 'accounts', 'profile', 'redeem', 'affiliate', 'announcements', 'announcements/7', 'updates', 'about']) {
+      for (const route of ['home', 'plaza', 'image', 'rankings', 'channel-status', 'keys', 'usage', 'purchase', 'subscriptions', 'orders', 'me', 'accounts', 'profile', 'redeem', 'affiliate', 'announcements', 'announcements/7', 'updates', 'about']) {
         await page.evaluate(route => { U.closeOverlay(); App.go('#/' + route); }, route);
         await page.waitForFunction(route => location.hash === '#/' + route, route);
         await page.waitForTimeout(250);
         await page.locator('main').evaluate(node => { node.scrollTop = 0; });
         if (route === 'purchase') await page.locator('.payment-plan-choice').first().waitFor();
         if (route === 'plaza') await page.locator('.plaza-group').first().waitFor();
+        if (route === 'image') await page.locator('.image-generate').waitFor();
         await inspect(page, `${id}-${route.replace('/', '-')}`);
+        if (route === 'image') {
+          assert.equal(await page.locator('.image-page .model-tabs button.active').innerText(), '生图');
+          await activate(page.locator('.image-setting').filter({ hasText: '比例' }));
+          await inspect(page, `${id}-image-settings`);
+          await page.evaluate(() => U.closeOverlay());
+          await activate(page.locator('.image-setting').filter({ hasText: '数量' }));
+          await inspect(page, `${id}-image-count`);
+          await page.evaluate(() => U.closeOverlay());
+          await activate(page.locator('.image-card').first());
+          await inspect(page, `${id}-image-viewer`);
+          await page.evaluate(() => U.closeOverlay());
+        }
         if (route === 'plaza') {
           const group = page.locator('.plaza-group').first();
           const toggle = group.locator('.plaza-group-toggle');
@@ -202,7 +215,7 @@ try {
           await inspect(page, `${id}-key-detail`);
           await page.evaluate(() => U.closeOverlay());
         }
-        if (['home', 'plaza', 'rankings', 'channel-status', 'usage', 'purchase', 'profile', 'me', 'redeem'].includes(route)) {
+        if (['home', 'plaza', 'image', 'rankings', 'channel-status', 'usage', 'purchase', 'profile', 'me', 'redeem'].includes(route)) {
           await page.locator('main').evaluate(node => { node.scrollTop = node.scrollHeight; });
           await page.waitForTimeout(100);
           const endClearance = await page.evaluate(() => {

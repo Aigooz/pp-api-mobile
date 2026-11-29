@@ -24,7 +24,7 @@
   var pageCache = Object.create(null), activePage = null, preloadGeneration = 0;
   var refreshInFlight = null;
   var cachedRoutes = { '/home': true, '/plaza': true, '/rankings': true, '/channel-status': true, '/chat': true, '/keys': true, '/me': true };
-  var AUTH_ROUTES = ['/home', '/dashboard', '/chat', '/keys', '/usage', '/me', '/accounts', '/profile',
+  var AUTH_ROUTES = ['/home', '/dashboard', '/image', '/chat', '/keys', '/usage', '/me', '/accounts', '/profile',
     '/redeem', '/purchase', '/orders', '/subscriptions', '/affiliate'];
   var routeHistory = [], routeHistoryIndex = -1, restoringAppHistory = false;
   var LIVE_REFRESH_MS = 5000;
@@ -51,6 +51,7 @@
     '/plaza': { title: '模型广场', tab: 'plaza', render: function () { return C.renderPlaza(); } },
     '/rankings': { title: '平台数据', tab: 'plaza', render: function () { return global.PagesRankings.render(); } },
     '/channel-status': { title: '渠道状态', tab: 'plaza', render: function () { return global.PagesChannel.render(); } },
+    '/image': { title: '生图', tab: 'plaza', render: function () { return global.PagesImage.render(); } },
     '/chat': { title: '对话', tab: 'chat', render: function () { return global.PagesChat.renderChat(); }, full: true },
     '/keys': { title: '我的令牌', tab: 'keys', render: function () { return global.PagesUser.renderKeys(); } },
     '/usage': { title: '用量明细', tab: 'me', render: function () { return global.PagesUser.renderUsage(); } },
@@ -497,6 +498,10 @@
       S.plazaGroup = 0;
       S.chatModel = '';
       S.useSelectedChatModel = false;
+      App.__canvasJwt = '';
+      App.__canvasIdentity = '';
+      App.__canvasAuthPromise = null;
+      App.__canvasPreloadStarted = false;
       Api.clearCache();
       U.closeOverlay();
       preloadPages();
@@ -529,6 +534,44 @@
         if (Api.AUTH.currentId() !== id) U.toast('账号切换失败', 'err');
         throw error;
       });
+    },
+    canvasSession: function (force) {
+      var identity = Api.AUTH.currentId();
+      if (!identity) return Promise.reject(new Error('请先登录后再使用生图'));
+      if (!force && App.__canvasJwt && App.__canvasIdentity === identity) {
+        return Promise.resolve(App.__canvasJwt);
+      }
+      if (!force && App.__canvasAuthPromise && App.__canvasIdentity === identity) {
+        return App.__canvasAuthPromise;
+      }
+      App.__canvasIdentity = identity;
+      // Probe the Pp session first so its normal refresh flow can renew an
+      // expired access token before the one-time Canvas SSO exchange.
+      App.__canvasAuthPromise = Api.me({ balanceOnly: true }).then(function () {
+        if (identity !== Api.AUTH.currentId()) throw new Error('账号已切换');
+        return Api.canvasExchange();
+      }).then(function (jwt) {
+        if (identity !== Api.AUTH.currentId()) throw new Error('账号已切换');
+        App.__canvasJwt = jwt;
+        return jwt;
+      }).then(function (jwt) {
+        App.__canvasAuthPromise = null;
+        return jwt;
+      }, function (error) {
+        App.__canvasAuthPromise = null;
+        App.__canvasJwt = '';
+        throw error;
+      });
+      return App.__canvasAuthPromise;
+    },
+    preloadCanvas: function () {
+      if (!Api.AUTH.isLogged() || App.__canvasPreloadStarted) return Promise.resolve(null);
+      App.__canvasPreloadStarted = true;
+      return Promise.allSettled([Api.canvasConfig(), Api.canvasPrompts(1, 12), App.canvasSession()])
+        .then(function (results) {
+          if (results[2].status !== 'fulfilled') App.__canvasPreloadStarted = false;
+          return results;
+        });
     },
     refreshPublic: function () { return loadPublic(); },
     refreshUser: function () {
@@ -856,6 +899,7 @@
     preloadPages();
     if (Api.AUTH.isLogged()) {
       App.refreshUser();
+      App.preloadCanvas().catch(function () {});
     }
     if (!isRefresh && global.Updates && global.Updates.supported()) {
       global.Updates.check(false);

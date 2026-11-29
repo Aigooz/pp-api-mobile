@@ -210,12 +210,9 @@
       { icon: 'card', label: '充值', path: '#/purchase' },
       { icon: 'gift', label: '兑换', path: '#/redeem' },
       { icon: 'bell', label: '公告', path: '#/announcements' },
-      { icon: 'grid', label: '批量生图（官网）', url: Api.ORIGIN + '/batch-image' }
+      { icon: 'sparkle', label: 'AI 生图', path: '#/image' }
     ].map(function (item) {
-      return h('button', { class: 'quick', onclick: function () {
-        if (item.url) C.open(item.url);
-        else App.go(item.path);
-      } },
+      return h('button', { class: 'quick', onclick: function () { App.go(item.path); } },
         h('i', { html: U.ic(item.icon, 18) }), h('span', { class: 'quick-label' }, item.label));
     }))));
 

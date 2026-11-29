@@ -296,6 +296,11 @@
     branch: '<circle cx="6" cy="5" r="2"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="19" r="2"/><path d="M6 7v10M8 7h5a5 5 0 0 1 5 5v-4"/>',
     pin: '<path d="M9 4h6l-1 6 4 3v2H6v-2l4-3-1-6Z"/><path d="M12 15v5"/>',
     users: '<circle cx="9" cy="8" r="3.4"/><path d="M2.8 20c.7-3.4 3.1-5 6.2-5s5.5 1.6 6.2 5"/><path d="M16 5.2a3.2 3.2 0 0 1 0 6.1M18 15.2c2 .6 3.2 2.1 3.7 4.8"/>'
+    , image: '<rect x="3" y="4" width="18" height="16" rx="2.4"/><circle cx="8.5" cy="9" r="1.5"/><path d="m21 15-5-4.5L7 20"/>'
+    , download: '<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 20h16"/>'
+    , share: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 10.5 6.8-4M8.6 13.5l6.8 4"/>'
+    , wand: '<path d="m14.5 4-9 9m7.5-11 1 2m3-2-1 2m4 1-2 1m2 3-2-1"/><path d="m4 20 2-5 5-2-2 5-5 2Z"/>'
+    , minus: '<path d="M5 12h14"/>'
   };
   function ic(name, size) {
     var p = PATHS[name] || '';

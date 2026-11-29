@@ -305,6 +305,15 @@ final class MobileViewController: UIViewController, WKNavigationDelegate {
           updateProgress: () => window.__ppUpdateSnapshot || '{}',
           updateNotificationState: () => 'disabled',
           updateEnableNotifications: () => {},
+        pickImage: id => send({ action: 'pickImage', id }),
+        canvasUpload: (id, url, headers, fields, base64, mime, name) =>
+          send({ action: 'canvasUpload', id, url, headers, fields, base64, mime, name }),
+        saveImage: (url, name, id, headers) => {
+          send({ action: 'saveImage', id, url: String(url), name: String(name || ''), headers: String(headers || '{}') });
+        },
+        shareImage: (url, name, id, headers) => {
+          send({ action: 'shareImage', id, url: String(url), name: String(name || ''), headers: String(headers || '{}') });
+        },
         secureMode: () => 'async',
         secureGet: () => { const value = window.__ppSecureInitial; delete window.__ppSecureInitial; return value; },
         secureSet: (id, value) => send({ action: 'secureSet', id, value })

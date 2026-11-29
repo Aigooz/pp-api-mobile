@@ -434,7 +434,9 @@
       h('button', { class: active === 'rankings' ? 'active' : '', 'aria-current': active === 'rankings' ? 'page' : null,
         onclick: function () { App.go('#/rankings'); } }, '平台数据'),
       h('button', { class: active === 'status' ? 'active' : '', 'aria-current': active === 'status' ? 'page' : null,
-        onclick: function () { App.go('#/channel-status'); } }, '渠道状态'));
+        onclick: function () { App.go('#/channel-status'); } }, '渠道状态'),
+      h('button', { class: active === 'image' ? 'active' : '', 'aria-current': active === 'image' ? 'page' : null,
+        onclick: function () { App.go('#/image'); } }, '生图'));
   }
 
   function renderPlaza() {

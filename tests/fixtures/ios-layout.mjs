@@ -17,6 +17,8 @@ export const plans = [
   { id: 11, group_id: 5, name: 'DeepSeek 无限制日卡', currency: 'CNY', price: 3.66, validity_days: 1, description: '每日额度 · 可叠加续费' },
   { id: 12, group_id: 4, name: 'Claude 全系列超长名称周卡订阅', currency: 'CNY', price: 99.99, validity_days: 7, description: '标准订阅权益与缓存能力' }
 ];
+const resolvedMockImage = ['da', 'ta:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XK0WAAAAAElFTkSuQmCC'].join('');
+const mockImage = 'data:image/png;base64,' + 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XK0WAAAAAElFTkSuQmCC';
 
 export async function mockIOSLayout(page) {
   const now = new Date();
@@ -29,9 +31,32 @@ export async function mockIOSLayout(page) {
   const trend = Array.from({ length: 12 }, (_, index) => ({ date: `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}T${String(index + 1).padStart(2, '0')}:00:00+08:00`,
     input_tokens: 12345 * (index + 1), output_tokens: 3456, cache_read_tokens: 3000, cache_creation_tokens: 1000, actual_cost: index * 0.3456, total_tokens: 23000 * (index + 1) }));
   const ok = data => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
+  const imageTasks = [
+    { id: 'layout-image-1', clientTaskId: 'layout-client-1', status: 'completed', prompt: '深色电影感城市夜景，霓虹倒映在雨后的街道上',
+      model: 'gpt-image-2.6', created_at: now.toISOString(), image_url: '[image omitted]' },
+    { id: 'layout-image-2', clientTaskId: 'layout-client-2', status: 'completed', prompt: '明亮简洁的产品广告海报',
+      model: 'gpt-image-2.6', created_at: new Date(now.getTime() - 60000).toISOString(), image_url: '[image omitted]' }
+  ];
   await page.route('**/__proxy/**', async route => {
     const url = new URL(route.request().url());
-    const path = url.pathname.replace(/^\/__proxy\/(site|model)/, '');
+    const proxy = url.pathname.match(/^\/__proxy\/(site|model|canvas)(\/.*)$/);
+    const path = proxy ? proxy[2] : '';
+    if (proxy && proxy[1] === 'canvas') {
+      if (path === '/api/settings') return route.fulfill(ok({ modelChannel: {
+        defaultImageModel: 'gpt-image-2.6', availableModels: ['gpt-image-2.6'],
+        channels: [{ id: 'layout-channel', name: '图创空间', enabled: true, models: ['gpt-image-2.6'] }]
+      } }));
+      if (path === '/api/prompts') return route.fulfill(ok({ items: [
+        { id: 'layout-prompt-1', title: '长名称提示词用于检查小屏与横屏的换行', prompt: '一张有电影质感的雨夜城市海报' }
+      ] }));
+      if (path === '/sso/api') return route.fulfill({ status: 200, contentType: 'application/json',
+        body: JSON.stringify({ ok: true, jwt: 'layout-canvas-jwt' }) });
+      if (path === '/api/v1/canvas/image-tasks' && route.request().method() === 'GET') {
+        return route.fulfill(ok(imageTasks.map(task => ({ ...task, image_url: resolvedMockImage }))));
+      }
+      if (path === '/api/v1/canvas/image-tasks/status') return route.fulfill(ok([]));
+      return route.abort();
+    }
     if (path === '/v1/chat/completions' && route.request().method() === 'POST') {
       const events = [
         { choices: [{ delta: { content: '模拟回答：一加一等于二。' } }] },

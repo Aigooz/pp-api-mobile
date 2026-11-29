@@ -6,6 +6,7 @@
   var ORIGIN = 'https://ipkey.vip';
   var API = ORIGIN + '/api/v1';
   var V1 = 'https://api.ipkey.vip/v1';
+  var CANVAS = 'https://canvas.ipkey.vip';
 
   function browserUrl(url) {
     if (global.location.hostname !== '127.0.0.1') return url;
@@ -14,6 +15,7 @@
     if (url.indexOf(ORIGIN + '/api/daycard/') === 0) return '/__proxy/site' + url.slice(ORIGIN.length);
     if (url.indexOf(API + '/') === 0) return '/__proxy/site' + url.slice(ORIGIN.length);
     if (url.indexOf(V1 + '/') === 0) return '/__proxy/model' + url.slice('https://api.ipkey.vip'.length);
+    if (url.indexOf(CANVAS + '/') === 0) return '/__proxy/canvas' + url.slice(CANVAS.length);
     return url;
   }
 
@@ -56,6 +58,44 @@
       };
       try {
         global.Native.http(id, method, url, JSON.stringify(headers || {}), body || null);
+      } catch (e) {
+        clearTimeout(timer);
+        delete pending[id];
+        reject(mkErr(0, 'BRIDGE', String(e)));
+      }
+    });
+  }
+
+  function nativeCanvasUpload(url, headers, fields, image, timeoutMs) {
+    return new Promise(function (resolve, reject) {
+      if (!(global.Native && global.Native.canvasUpload)) {
+        reject(mkErr(0, 'BRIDGE', '当前版本不支持参考图上传'));
+        return;
+      }
+      var id = 'r' + (++seq);
+      var timer = setTimeout(function () {
+        if (!pending[id]) return;
+        delete pending[id];
+        try { global.Native.abort(id); } catch (e) {}
+        reject(mkErr(0, 'TIMEOUT', '参考图上传超时，请检查网络'));
+      }, timeoutMs || 180000);
+      pending[id] = function (status, text, hdrs) {
+        clearTimeout(timer);
+        delete pending[id];
+        if (status === 0) {
+          var message = '参考图上传失败';
+          try { var parsed = JSON.parse(hdrs || '{}'); if (parsed.error) message = parsed.error; } catch (e) {}
+          reject(mkErr(0, 'NETWORK', message));
+          return;
+        }
+        resolve({ status: status, text: text, headers: hdrs });
+      };
+      try {
+        var encoded = String(image.dataUrl || '');
+        var comma = encoded.indexOf(',');
+        var base64 = encoded.indexOf('data:') === 0 && comma >= 0 ? encoded.slice(comma + 1) : image.base64;
+        global.Native.canvasUpload(id, url, JSON.stringify(headers || {}), JSON.stringify(fields || {}),
+          base64 || '', image.mime, image.name || 'reference');
       } catch (e) {
         clearTimeout(timer);
         delete pending[id];
@@ -544,6 +584,37 @@
     throw mkErr(res.status >= 400 ? res.status : 400, j.code, localize(msg));
   }
 
+  function canvasRequest(method, path, opts) {
+    opts = opts || {};
+    var headers = {
+      'Accept': 'application/json',
+      'Accept-Language': 'zh'
+    };
+    if (opts.token) headers.Authorization = 'Bearer ' + opts.token;
+    if (opts.headers) Object.assign(headers, opts.headers);
+    if (opts.body !== undefined && opts.body !== null) {
+      headers['Content-Type'] = opts.body instanceof Blob ? opts.body.type :
+        (typeof opts.body === 'string' ? 'text/plain;charset=UTF-8' : 'application/json');
+    }
+    return request(method, CANVAS + path, headers,
+      opts.body === undefined || opts.body === null ? null :
+        (opts.body instanceof Blob || typeof opts.body === 'string' ? opts.body : JSON.stringify(opts.body)),
+      opts.timeoutMs || 120000);
+  }
+
+  function canvasJson(res, fallback) {
+    var j = parse(res);
+    if (res.status === 0) throw mkErr(0, 'NETWORK', '网络连接失败');
+    if (!j) throw mkErr(res.status, 'CANVAS_RESPONSE', res.status >= 400
+      ? '生图服务暂不可用 (' + res.status + ')' : (fallback || '生图服务返回不完整'));
+    if (res.status >= 200 && res.status < 300 && (j.code === 0 || j.code === 'SUCCESS' || j.code === 200)) {
+      return j.data;
+    }
+    var message = j.message || j.msg || j.error && (j.error.message || j.error) ||
+      (res.status >= 400 ? '生图服务请求失败 (' + res.status + ')' : fallback || '生图服务请求失败');
+    throw mkErr(res.status >= 400 ? res.status : 400, j.code || 'CANVAS_ERROR', localize(message));
+  }
+
   function handleDaycard(res, value) {
     if (res.status < 200 || res.status >= 300) {
       var message = value && (value.error || value.message);
@@ -593,7 +664,7 @@
   }
 
   var Api = {
-    ORIGIN: ORIGIN, API: API, V1: V1, AUTH: AUTH, base: api, clearCache: clearCache,
+    ORIGIN: ORIGIN, API: API, V1: V1, CANVAS: CANVAS, AUTH: AUTH, base: api, clearCache: clearCache,
     settings: function () { return cached('settings', 5 * 60e3, function () { return api('/settings/public', { auth: false }); }); },
     loginAgreement: loginAgreement,
     hasLoginAgreement: function (agreement) { return !agreement || agreementConsent === agreement.revision; },
@@ -800,6 +871,124 @@
           if (!j || res.status >= 400) throw mkErr(res.status, 'MODELS', (j && j.error && j.error.message) || '无法获取模型列表');
           return j.data || j;
         });
+    },
+
+    // ---- Canvas image generation ----
+    canvasConfig: function () {
+      return settlePreload(canvasRequest('GET', '/api/settings', { timeoutMs: 30000 }))
+        .then(function (res) { return canvasJson(res, '生图配置加载失败'); });
+    },
+    canvasAuthMe: function (jwt) {
+      return settlePreload(canvasRequest('GET', '/api/auth/me', {
+        token: jwt, timeoutMs: 30000
+      })).then(function (res) {
+        var j = parse(res);
+        if (res.status === 0) throw mkErr(0, 'NETWORK', '网络连接失败');
+        if (!j || res.status >= 400) throw mkErr(res.status, 'CANVAS_AUTH',
+          localize(j && (j.msg || j.message)) || '生图账号验证失败');
+        return j.data || j.user || j;
+      });
+    },
+    canvasPrompts: function (page, size, category) {
+      var query = ['page=' + encodeURIComponent(page || 1), 'pageSize=' + encodeURIComponent(size || 8)];
+      if (category) query.push('category=' + encodeURIComponent(category));
+      return settlePreload(canvasRequest('GET', '/api/prompts?' + query.join('&'), { timeoutMs: 30000 }))
+        .then(function (res) { return canvasJson(res, '提示词加载失败'); });
+    },
+    canvasExchange: function () {
+      var token = AUTH.token();
+      if (!token) return Promise.reject(mkErr(401, 'UNAUTHORIZED', '请先登录后再使用生图'));
+      return settlePreload(canvasRequest('POST', '/sso/api', {
+        body: { token: token }, timeoutMs: 30000
+      })).then(function (res) {
+        var j = parse(res);
+        if (res.status === 0) throw mkErr(0, 'NETWORK', '网络连接失败');
+        if (!j || !j.ok || !j.jwt) {
+          throw mkErr(res.status >= 400 ? res.status : 401, 'CANVAS_AUTH',
+            localize(j && j.msg) || '生图登录状态同步失败，请重新登录');
+        }
+        return String(j.jwt);
+      });
+    },
+    canvasCreateTask: function (jwt, body) {
+      return settlePreload(canvasRequest('POST', '/api/v1/canvas/image-tasks', {
+        token: jwt, body: body, timeoutMs: 180000,
+        headers: { 'X-Model-Channel-ID': body && body.channelId || '' }
+      })).then(function (res) { return canvasJson(res, '生图任务提交失败'); });
+    },
+    canvasEdit: function (jwt, payload, image) {
+      var clientTaskId = payload && payload.clientTaskId || '';
+      var fields = {
+        _canvas_endpoint: '/images/edits',
+        _canvas_source: 'canvas',
+        _canvas_node_id: '',
+        _canvas_source_id: '',
+        _canvas_task_id: typeof clientTaskId === 'string' ? clientTaskId : '',
+        _canvas_prompt: payload.prompt,
+        model: payload.request && payload.request.model || payload.model,
+        prompt: payload.prompt,
+        n: String(payload.request && payload.request.n || payload.n || 1),
+        size: payload.request && payload.request.size || payload.size || '1024x1024'
+      };
+      var quality = payload.request && payload.request.quality || payload.quality;
+      if (quality && quality !== 'auto') fields.quality = quality;
+      if (payload.channelId) fields._canvas_channel_id = payload.channelId;
+      var headers = {
+        'Accept': 'application/json',
+        'Authorization': 'Bearer ' + jwt,
+        'X-User-UI-Request': '1'
+      };
+      if (global.Native && global.Native.canvasUpload) {
+        return settlePreload(nativeCanvasUpload(CANVAS + '/api/v1/canvas/image-tasks', headers, fields, image, 180000))
+          .then(function (res) { return canvasJson(res, '参考图任务提交失败'); });
+      }
+      var form = new FormData();
+      Object.keys(fields).forEach(function (key) { form.append(key, fields[key]); });
+      var bytes;
+      try {
+        var raw = String(image.dataUrl || '').split(',')[1] || image.base64 || '';
+        var bin = atob(raw);
+        bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      } catch (e) {
+        return Promise.reject(mkErr(0, 'IMAGE', '参考图读取失败'));
+      }
+      form.append('image', new Blob([bytes], { type: image.mime }), image.name || 'reference');
+      var target = browserUrl(CANVAS + '/api/v1/canvas/image-tasks');
+      var requestHeaders = Object.assign({}, headers);
+      delete requestHeaders['Content-Type'];
+      if (target !== CANVAS + '/api/v1/canvas/image-tasks') requestHeaders['X-Pp-Preview'] = '1';
+      return fetch(target, { method: 'POST', headers: requestHeaders, body: form })
+        .then(function (r) {
+          return r.text().then(function (text) {
+            return canvasJson({ status: r.status, text: text }, '参考图任务提交失败');
+          });
+        });
+    },
+    canvasTaskStatus: function (jwt, ids) {
+      var list = (ids || []).map(String).filter(Boolean);
+      if (!list.length) return Promise.resolve([]);
+      return settlePreload(canvasRequest('POST', '/api/v1/canvas/image-tasks/status', {
+        token: jwt, body: { ids: list }, timeoutMs: 30000
+      })).then(function (res) {
+        var value = canvasJson(res, '生图进度查询失败');
+        return Array.isArray(value) ? value : [];
+      });
+    },
+    canvasTasks: function (jwt) {
+      return settlePreload(canvasRequest('GET',
+        '/api/v1/canvas/image-tasks?source=canvas&source=image-workbench&source=workflow', {
+          token: jwt, timeoutMs: 30000
+        })).then(function (res) {
+        var value = canvasJson(res, '生图历史加载失败');
+        return Array.isArray(value) ? value : [];
+      });
+    },
+    canvasDeleteTask: function (jwt, id) {
+      return settlePreload(canvasRequest('DELETE',
+        '/api/v1/canvas/image-tasks/' + encodeURIComponent(id), {
+          token: jwt, timeoutMs: 30000
+        })).then(function (res) { return canvasJson(res, '删除生图记录失败'); });
     }
   };
 

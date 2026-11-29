@@ -290,7 +290,7 @@ try {
   await page.getByText('Token 使用趋势').waitFor();
   await page.getByText('模型分布').waitFor();
   await page.getByText('最近调用').waitFor();
-  await page.getByRole('button', { name: '批量生图（官网）' }).waitFor();
+  await page.getByRole('button', { name: 'AI 生图' }).waitFor();
   assert.equal(await page.locator('.tab.active').getAttribute('data-tab'), 'home');
   assert.match(await page.locator('.dashboard').innerText(), /1\.25 s/);
   assert.match(await page.locator('.dashboard').innerText(), /累计实际/);

@@ -4,19 +4,25 @@ import android.app.Activity;
 import android.Manifest;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.content.ContentValues;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Rect;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.Environment;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 import android.security.keystore.KeyGenParameterSpec;
 import android.security.keystore.KeyProperties;
@@ -44,13 +50,16 @@ import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.io.BufferedReader;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.Iterator;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -72,6 +81,8 @@ public class MainActivity extends Activity {
     static final String ACTION_UPDATE = "com.ppapi.mobile.UPDATE";
     private static final int NOTIFICATION_PERMISSION = 8101;
     private static final int INSTALL_PERMISSION = 8102;
+    private static final int IMAGE_PICK = 8103;
+    private static final int IMAGE_SAVE = 8104;
 
     private WebView web;
     private final ExecutorService pool = Executors.newFixedThreadPool(4);
@@ -84,6 +95,10 @@ public class MainActivity extends Activity {
     private boolean openUpdatesOnLoad;
     private Boolean lastKeyboardVisible;
     private int lastKeyboardOverlap = -1;
+    private Uri pendingImageUri;
+    private volatile String pendingSaveId;
+    private volatile String pendingPickId;
+    private volatile byte[] pendingSaveBytes;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -251,6 +266,14 @@ public class MainActivity extends Activity {
                     || ("/api/daycard/buy".equals(path) && "POST".equalsIgnoreCase(method));
         } else if ("api.ipkey.vip".equalsIgnoreCase(host)) {
             allowedPath = path.startsWith("/v1/");
+        } else if ("canvas.ipkey.vip".equalsIgnoreCase(host)) {
+            allowedPath = path.equals("/api/v1/canvas/image-tasks")
+                    || path.startsWith("/api/v1/canvas/image-tasks/")
+                    || path.equals("/api/settings")
+                    || path.startsWith("/api/prompts/")
+                    || path.equals("/api/prompts")
+                    || path.equals("/api/auth/me")
+                    || path.equals("/sso/api");
         }
         if (!"https".equalsIgnoreCase(target.getProtocol())
                 || !allowedPath || !supportedMethod
@@ -273,7 +296,7 @@ public class MainActivity extends Activity {
                 if (v != null) c.setRequestProperty(k, v);
             }
         }
-        if (body != null && body.length() > 0 && !"GET".equals(method) && !"DELETE".equals(method)) {
+        if (body != null && body.length() > 0 && !"GET".equalsIgnoreCase(method)) {
             c.setDoOutput(true);
             byte[] bytes = body.getBytes("UTF-8");
             c.setFixedLengthStreamingMode(bytes.length);
@@ -316,6 +339,74 @@ public class MainActivity extends Activity {
             }
         } catch (Exception ignored) {}
         return o.toString();
+    }
+
+    private void pickImageResult(String id, JSONObject value) {
+        if (id == null || value == null) return;
+        callJs("window.__nativeImagePickResult && window.__nativeImagePickResult("
+                + jsStr(id) + "," + jsStr(value.toString()) + ")");
+    }
+
+    private void saveImageResult(String id, JSONObject value) {
+        if (id == null || value == null) return;
+        callJs("window.__nativeImageSaveResult && window.__nativeImageSaveResult("
+                + jsStr(id) + "," + jsStr(value.toString()) + ")");
+    }
+
+    private void shareImageResult(String id, JSONObject value) {
+        if (id == null || value == null) return;
+        callJs("window.__nativeImageShareResult && window.__nativeImageShareResult("
+                + jsStr(id) + "," + jsStr(value.toString()) + ")");
+    }
+
+    private static String mimeFromName(String name) {
+        String lower = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+        if (lower.endsWith(".png")) return "image/png";
+        if (lower.endsWith(".webp")) return "image/webp";
+        if (lower.endsWith(".gif")) return "image/gif";
+        if (lower.endsWith(".heic") || lower.endsWith(".heif")) return "image/heic";
+        return "image/jpeg";
+    }
+
+    private static String imageExtension(String mime, String name) {
+        String lower = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+        if (lower.endsWith(".png")) return "png";
+        if (lower.endsWith(".webp")) return "webp";
+        if (lower.endsWith(".gif")) return "gif";
+        if (lower.endsWith(".heic") || lower.endsWith(".heif")) return "heic";
+        if ("image/png".equalsIgnoreCase(mime)) return "png";
+        if ("image/webp".equalsIgnoreCase(mime)) return "webp";
+        if ("image/gif".equalsIgnoreCase(mime)) return "gif";
+        if ("image/heic".equalsIgnoreCase(mime) || "image/heif".equalsIgnoreCase(mime)) return "heic";
+        return "jpg";
+    }
+
+    private static String safeImageName(String name, String mime) {
+        String base = name == null ? "" : new File(name).getName();
+        if (base.isEmpty()) base = "Pp-" + System.currentTimeMillis() + "." + imageExtension(mime, "");
+        return base.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
+    }
+
+    private static byte[] decodeImageBytes(String base64) throws Exception {
+        if (base64 == null || base64.trim().isEmpty()) throw new IllegalArgumentException("图片内容为空");
+        String raw = base64.trim();
+        int comma = raw.indexOf(',');
+        if (comma >= 0 && raw.substring(0, comma).toLowerCase(java.util.Locale.ROOT).startsWith("data:")) {
+            raw = raw.substring(comma + 1);
+        }
+        return Base64.decode(raw, Base64.DEFAULT);
+    }
+
+    private static Bitmap decodeBoundedBitmap(byte[] bytes, int maxSide) {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+        int sample = 1;
+        int side = Math.max(bounds.outWidth, bounds.outHeight);
+        while (side / sample > maxSide && sample < 16) sample *= 2;
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = sample;
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
     }
 
     @Override
@@ -508,9 +599,311 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == IMAGE_PICK) {
+            final Uri uri = resultCode == RESULT_OK && data != null ? data.getData() : null;
+            final boolean canPersist = data != null
+                    && (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0;
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    if (uri != null && canPersist) {
+                        try {
+                            getContentResolver().takePersistableUriPermission(
+                                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        } catch (Exception ignored) {}
+                    }
+                    finishImagePick(uri);
+                }
+            });
+            return;
+        }
         if (requestCode == INSTALL_PERMISSION) {
             if (Build.VERSION.SDK_INT < 26 || getPackageManager().canRequestPackageInstalls()) installUpdate();
             else updateError("未允许安装更新，可稍后在系统设置中开启");
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != IMAGE_SAVE) return;
+        final String id;
+        final byte[] bytes;
+        synchronized (this) {
+            id = pendingSaveId;
+            bytes = pendingSaveBytes;
+            pendingSaveId = null;
+            pendingSaveBytes = null;
+        }
+        final String name = "Pp-" + System.currentTimeMillis() + ".png";
+        if (id == null || bytes == null) return;
+        if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            pool.execute(new Runnable() {
+                @Override public void run() { saveImageBytes(bytes, name, "image/png", id); }
+            });
+        } else {
+            try {
+                saveImageResult(id, new JSONObject().put("ok", false).put("error", "未获得相册写入权限"));
+            } catch (Exception ignored) {}
+        }
+    }
+
+    private void finishImagePick(Uri uri) {
+        String id = pendingPickId;
+        pendingPickId = null;
+        if (id == null) return;
+        if (uri == null) {
+            try {
+                JSONObject value = new JSONObject().put("cancelled", true);
+                pickImageResult(id, value);
+            } catch (Exception ignored) {}
+            return;
+        }
+        final Uri selectedUri = uri;
+        pendingImageUri = selectedUri;
+        pool.execute(new Runnable() {
+            @Override public void run() {
+                try {
+                    String mime = getContentResolver().getType(selectedUri);
+                    if (mime == null) mime = "image/jpeg";
+                    if (!mime.startsWith("image/")) throw new SecurityException("图片格式不支持");
+                    mime = mime.toLowerCase(java.util.Locale.ROOT);
+                    if (!mime.matches("image/(png|jpe?g|webp)")) {
+                        Bitmap source = decodeBoundedBitmap(readImageBytes(selectedUri), 4096);
+                        if (source == null) throw new SecurityException("图片格式不支持");
+                        ByteArrayOutputStream converted = new ByteArrayOutputStream();
+                        try {
+                            if (!source.compress(Bitmap.CompressFormat.JPEG, 92, converted)) {
+                                throw new SecurityException("图片转换失败");
+                            }
+                        } finally {
+                            source.recycle();
+                        }
+                        mime = "image/jpeg";
+                        String name = "reference.jpg";
+                        String encoded = Base64.encodeToString(converted.toByteArray(), Base64.NO_WRAP);
+                        JSONObject image = new JSONObject()
+                                .put("dataUrl", "data:" + mime + ";base64," + encoded)
+                                .put("mime", mime)
+                                .put("name", name)
+                                .put("size", converted.size());
+                        pickImageResult(id, image);
+                        return;
+                    }
+                    ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+                    InputStream raw = getContentResolver().openInputStream(selectedUri);
+                    readAllInto(raw, bytes);
+                    if (bytes.size() > 12 * 1024 * 1024) throw new SecurityException("参考图不能超过 12 MB");
+                    String encoded = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
+                    String name = "reference." + (mime.contains("png") ? "png" : mime.contains("webp") ? "webp" : "jpg");
+                    try (Cursor cursor = getContentResolver().query(selectedUri, new String[]{OpenableColumns.DISPLAY_NAME},
+                            null, null, null)) {
+                        if (cursor != null && cursor.moveToFirst()) {
+                            String display = cursor.getString(0);
+                            if (display != null && !display.trim().isEmpty()) name = display;
+                        }
+                    } catch (Exception ignored) {}
+                    JSONObject image = new JSONObject()
+                            .put("dataUrl", "data:" + mime + ";base64," + encoded)
+                            .put("mime", mime)
+                            .put("name", name)
+                            .put("size", bytes.size());
+                    pickImageResult(id, image);
+                } catch (Exception e) {
+                    String msg = e.getMessage() == null ? "参考图读取失败" : e.getMessage();
+                    try {
+                        pickImageResult(id, new JSONObject().put("error", msg));
+                    } catch (Exception ignored) {}
+                } finally {
+                    pendingImageUri = null;
+                }
+            }
+        });
+    }
+
+    private static void readAllInto(InputStream raw, OutputStream out) throws Exception {
+        if (raw == null) throw new java.io.FileNotFoundException("图片不存在");
+        InputStream in = new BufferedInputStream(raw);
+        byte[] buffer = new byte[8192];
+        int count;
+        while ((count = in.read(buffer)) > 0) out.write(buffer, 0, count);
+        in.close();
+    }
+
+    private byte[] readImageBytes(Uri uri) throws Exception {
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        InputStream raw = getContentResolver().openInputStream(uri);
+        readAllInto(raw, bytes);
+        if (bytes.size() > 24 * 1024 * 1024) throw new SecurityException("图片文件过大");
+        return bytes.toByteArray();
+    }
+
+    private static void applyImageHeaders(HttpURLConnection connection, URL target, String rawHeaders) {
+        if (!"canvas.ipkey.vip".equalsIgnoreCase(target.getHost())) return;
+        try {
+            JSONObject headers = new JSONObject(rawHeaders == null || rawHeaders.isEmpty() ? "{}" : rawHeaders);
+            String authorization = headers.optString("Authorization", "").trim();
+            if (authorization.startsWith("Bearer ") && authorization.length() > 7) {
+                connection.setRequestProperty("Authorization", authorization);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private static byte[] fetchImageBytes(String url, String rawHeaders) throws Exception {
+        if (url != null && url.toLowerCase(java.util.Locale.ROOT).startsWith("da" + "ta:")) {
+            byte[] bytes = decodeImageBytes(url);
+            if (bytes.length <= 0) throw new java.io.IOException("图片内容为空");
+            if (bytes.length > 24 * 1024 * 1024) throw new java.io.IOException("图片文件过大");
+            return bytes;
+        }
+        if (url != null && url.toLowerCase(java.util.Locale.ROOT).startsWith("data:image/")) {
+            byte[] bytes = decodeImageBytes(url);
+            if (bytes.length <= 0) throw new java.io.IOException("图片内容为空");
+            if (bytes.length > 24 * 1024 * 1024) throw new java.io.IOException("图片文件过大");
+            return bytes;
+        }
+        URL target = new URL(url);
+        if (!"https".equalsIgnoreCase(target.getProtocol())
+                || target.getUserInfo() != null
+                || (target.getPort() != -1 && target.getPort() != 443)) {
+            throw new SecurityException("不支持的图片地址");
+        }
+        HttpURLConnection c = (HttpURLConnection) target.openConnection();
+        try {
+            c.setConnectTimeout(20000);
+            c.setReadTimeout(90000);
+            c.setInstanceFollowRedirects(false);
+            c.setRequestProperty("Accept", "image/*");
+            c.setRequestProperty("User-Agent", "PpAPI-Android/1.0");
+            applyImageHeaders(c, target, rawHeaders);
+            int status = c.getResponseCode();
+            if (status < 200 || status >= 300) throw new java.io.IOException("图片下载失败（" + status + "）");
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            readAllInto(c.getInputStream(), bytes);
+            if (bytes.size() <= 0) throw new java.io.IOException("图片内容为空");
+            if (bytes.size() > 24 * 1024 * 1024) throw new java.io.IOException("图片文件过大");
+            return bytes.toByteArray();
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private void saveImageBytes(byte[] bytes, String name, String mime, String id) {
+        JSONObject result = new JSONObject();
+        try {
+            String safeName = safeImageName(name, mime);
+            Uri target;
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.Images.Media.DISPLAY_NAME, safeName);
+            values.put(MediaStore.Images.Media.MIME_TYPE, mime);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Pp API");
+                values.put(MediaStore.Images.Media.IS_PENDING, 1);
+                target = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                if (target == null) throw new java.io.IOException("无法创建相册文件");
+                try {
+                    OutputStream out = getContentResolver().openOutputStream(target, "w");
+                    if (out == null) throw new java.io.IOException("无法写入相册");
+                    try { out.write(bytes); out.flush(); } finally { out.close(); }
+                    values.clear();
+                    values.put(MediaStore.Images.Media.IS_PENDING, 0);
+                    getContentResolver().update(target, values, null, null);
+                } catch (Exception e) {
+                    try { getContentResolver().delete(target, null, null); } catch (Exception ignored) {}
+                    throw e;
+                }
+            } else {
+                File dir = new File(Environment.getExternalStoragePublicDirectory(
+                        Environment.DIRECTORY_PICTURES), "Pp API");
+                if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("相册目录不可用");
+                File file = new File(dir, safeName);
+                try (FileOutputStream out = new FileOutputStream(file)) {
+                    out.write(bytes);
+                }
+                values.put(MediaStore.Images.Media.DATA, file.getAbsolutePath());
+                target = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+            }
+            result.put("ok", true);
+            result.put("completed", true);
+            if (target != null) result.put("uri", target.toString());
+            saveImageResult(id, result);
+        } catch (Exception e) {
+            try {
+                result.put("ok", false);
+                result.put("error", e.getMessage() == null ? "图片保存失败" : e.getMessage());
+            } catch (Exception ignored) {}
+            saveImageResult(id, result);
+        }
+    }
+
+    private void saveImageForSdk(byte[] bytes, String name, String mime, String id) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            saveImageBytes(bytes, name, mime, id);
+            return;
+        }
+        if (hasImageSavePermission()) {
+            saveImageBytes(bytes, name, mime, id);
+            return;
+        }
+        synchronized (MainActivity.this) {
+            if (pendingSaveId != null) {
+                try {
+                    saveImageResult(id, new JSONObject().put("ok", false)
+                            .put("error", "已有图片正在请求相册权限"));
+                } catch (Exception ignored) {}
+                return;
+            }
+            pendingSaveId = id;
+            pendingSaveBytes = bytes;
+        }
+        ui.post(new Runnable() {
+            @Override public void run() {
+                requestPermissions(new String[]{Manifest.permission.WRITE_EXTERNAL_STORAGE}, IMAGE_SAVE);
+            }
+        });
+    }
+
+    private boolean hasImageSavePermission() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                || checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void shareImagePng(byte[] bytes, String name, String id) {
+        JSONObject result = new JSONObject();
+        try {
+            Bitmap bitmap = decodeBoundedBitmap(bytes, 2048);
+            if (bitmap == null) throw new java.io.IOException("图片格式无法识别");
+            File dir = new File(getCacheDir(), "shared-images");
+            if (!dir.exists() && !dir.mkdirs()) throw new java.io.IOException("分享缓存不可用");
+            File file = new File(dir, safeImageName(name, "image/png").replaceAll("\\.[^.]+$", "") + ".png");
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) throw new java.io.IOException("图片转换失败");
+            } finally {
+                bitmap.recycle();
+            }
+            Intent send = new Intent(Intent.ACTION_SEND);
+            send.setType("image/png");
+            Uri imageUri = UpdateFileProvider.uriForImage(this, file);
+            send.putExtra(Intent.EXTRA_STREAM, imageUri);
+            send.setClipData(ClipData.newRawUri("generated image", imageUri));
+            send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            result.put("ok", true);
+            result.put("completed", true);
+            shareImageResult(id, result);
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    try {
+                        startActivity(Intent.createChooser(send, "分享图片"));
+                    } catch (Exception e) {
+                        try { shareImageResult(id, new JSONObject().put("ok", false).put("error", "没有可用的分享应用")); } catch (Exception ignored) {}
+                    }
+                }
+            });
+        } catch (Exception e) {
+            try {
+                result.put("ok", false);
+                result.put("error", e.getMessage() == null ? "图片分享失败" : e.getMessage());
+            } catch (Exception ignored) {}
+            shareImageResult(id, result);
         }
     }
 
@@ -671,6 +1064,165 @@ public class MainActivity extends Activity {
                 @Override public void run() {
                     ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
                     if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("Pp API", text));
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void pickImage(final String id) {
+            if (id == null || id.isEmpty()) return;
+            if (pendingPickId != null) {
+                try {
+                    pickImageResult(id, new JSONObject().put("error", "已有图片选择正在进行"));
+                } catch (Exception ignored) {}
+                return;
+            }
+            pendingPickId = id;
+            ui.post(new Runnable() {
+                @Override public void run() {
+                    try {
+                        Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                        pick.addCategory(Intent.CATEGORY_OPENABLE);
+                        pick.setType("image/*");
+                        pick.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                                "image/png", "image/jpeg", "image/webp"});
+                        pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                        try {
+                            startActivityForResult(pick, IMAGE_PICK);
+                        } catch (Exception noDocuments) {
+                            Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+                            fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                            fallback.setType("image/*");
+                            fallback.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                                    "image/png", "image/jpeg", "image/webp"});
+                            fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            startActivityForResult(fallback, IMAGE_PICK);
+                        }
+                    } catch (Exception e) {
+                        pendingPickId = null;
+                        try {
+                            pickImageResult(id, new JSONObject().put("error", "无法打开系统图片选择器"));
+                        } catch (Exception ignored) {}
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void canvasUpload(final String id, final String url, final String headers,
+                                 final String fields, final String base64,
+                                 final String mime, final String name) {
+            pool.execute(new Runnable() {
+                @Override public void run() {
+                    HttpURLConnection c = null;
+                    try {
+                        URL target = new URL(url);
+                        if (!"https".equalsIgnoreCase(target.getProtocol())
+                                || !"canvas.ipkey.vip".equalsIgnoreCase(target.getHost())
+                                || !"/api/v1/canvas/image-tasks".equals(target.getPath())
+                                || target.getUserInfo() != null
+                                || (target.getPort() != -1 && target.getPort() != 443)) {
+                            throw new SecurityException("不支持的上传地址");
+                        }
+                        byte[] imageBytes = decodeImageBytes(base64);
+                        if (imageBytes.length > 12 * 1024 * 1024) throw new IllegalArgumentException("参考图不能超过 12 MB");
+                        String boundary = "----PpCanvas" + UUID.randomUUID().toString().replace("-", "");
+                        String contentType = "multipart/form-data; boundary=" + boundary;
+                        JSONObject fieldsJson = new JSONObject(fields == null || fields.isEmpty() ? "{}" : fields);
+                        JSONObject headersJson = new JSONObject(headers == null || headers.isEmpty() ? "{}" : headers);
+                        String imageName = safeImageName(name, mime);
+                        String imageMime = mime == null || !mime.startsWith("image/") ? mimeFromName(imageName) : mime;
+
+                        ByteArrayOutputStream body = new ByteArrayOutputStream();
+                        Iterator<String> names = fieldsJson.keys();
+                        while (names.hasNext()) {
+                            String key = names.next();
+                            String value = fieldsJson.optString(key, "");
+                            body.write(("--" + boundary + "\r\n"
+                                    + "Content-Disposition: form-data; name=\"" + key + "\"\r\n\r\n"
+                                    + value + "\r\n").getBytes(StandardCharsets.UTF_8));
+                        }
+                        body.write(("--" + boundary + "\r\n"
+                                + "Content-Disposition: form-data; name=\"image\"; filename=\"" + imageName + "\"\r\n"
+                                + "Content-Type: " + imageMime + "\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                        body.write(imageBytes);
+                        body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
+
+                        c = (HttpURLConnection) target.openConnection();
+                        c.setRequestMethod("POST");
+                        c.setConnectTimeout(20000);
+                        c.setReadTimeout(180000);
+                        c.setInstanceFollowRedirects(false);
+                        c.setDoOutput(true);
+                        c.setFixedLengthStreamingMode(body.size());
+                        c.setRequestProperty("Content-Type", contentType);
+                        c.setRequestProperty("Accept", "application/json");
+                        c.setRequestProperty("User-Agent", "PpAPI-Android/1.0");
+                        c.setRequestProperty("Accept-Encoding", "gzip");
+                        Iterator<String> headerNames = headersJson.keys();
+                        while (headerNames.hasNext()) {
+                            String key = headerNames.next();
+                            String value = headersJson.optString(key, null);
+                            if (value != null && !"content-type".equalsIgnoreCase(key)
+                                    && !"content-length".equalsIgnoreCase(key)) {
+                                c.setRequestProperty(key, value);
+                            }
+                        }
+                        active.put(id, c);
+                        try (OutputStream out = c.getOutputStream()) { body.writeTo(out); }
+                        int status = c.getResponseCode();
+                        String text = readBody(c);
+                        String responseHeaders = headersJson(c);
+                        callJs("window.__nativeHttp(" + jsStr(id) + "," + status + ","
+                                + jsStr(b64(text)) + "," + jsStr(responseHeaders) + ")");
+                    } catch (Exception e) {
+                        String error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                        try {
+                            callJs("window.__nativeHttp(" + jsStr(id) + ",0," + jsStr(b64("")) + ","
+                                    + jsStr(new JSONObject().put("error", error).toString()) + ")");
+                        } catch (Exception ignored) {}
+                    } finally {
+                        active.remove(id);
+                        if (c != null) c.disconnect();
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void saveImage(final String url, final String name, final String id, final String headers) {
+            if (id == null || id.isEmpty()) return;
+            pool.execute(new Runnable() {
+                @Override public void run() {
+                    try {
+                        byte[] bytes = fetchImageBytes(url, headers);
+                        saveImageForSdk(bytes, name, mimeFromName(name), id);
+                    } catch (Exception e) {
+                        try {
+                            JSONObject result = new JSONObject().put("ok", false)
+                                    .put("error", e.getMessage() == null ? "图片保存失败" : e.getMessage());
+                            saveImageResult(id, result);
+                        } catch (Exception ignored) {}
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void shareImage(final String url, final String name, final String id, final String headers) {
+            if (id == null || id.isEmpty()) return;
+            pool.execute(new Runnable() {
+                @Override public void run() {
+                    try {
+                        shareImagePng(fetchImageBytes(url, headers), name, id);
+                    } catch (Exception e) {
+                        try {
+                            JSONObject result = new JSONObject().put("ok", false)
+                                    .put("error", e.getMessage() == null ? "图片分享失败" : e.getMessage());
+                            shareImageResult(id, result);
+                        } catch (Exception ignored) {}
+                    }
                 }
             });
         }
