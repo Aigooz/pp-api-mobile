@@ -262,6 +262,7 @@ public class MainActivity extends Activity {
             allowedPath = path.startsWith("/api/v1/")
                     || ("/api/public/channel-status".equals(path) && "GET".equalsIgnoreCase(method))
                     || ("/api/rankings".equals(path) && "GET".equalsIgnoreCase(method))
+                    || ("/rankings.html".equals(path) && "GET".equalsIgnoreCase(method))
                     || ("/api/daycard/info".equals(path) && "GET".equalsIgnoreCase(method))
                     || ("/api/daycard/buy".equals(path) && "POST".equalsIgnoreCase(method));
         } else if ("api.ipkey.vip".equalsIgnoreCase(host)) {

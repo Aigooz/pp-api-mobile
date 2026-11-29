@@ -1742,6 +1742,7 @@ button.dashboard-metric { width: 100%; cursor: pointer; }
 .rankings-loading { padding: 34px 12px; color: var(--muted); text-align: center; font-size: 12px; }
 .rankings-content-initial > :not(.rankings-loading):not(.rankings-initial-error) { display: none; }
 .rankings-initial-error { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+.rankings-snapshot-note { margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--warn, #d98819); border-radius: 6px; background: var(--surface); color: var(--muted); font-size: 12px; line-height: 1.55; }
 .plaza-description { margin-bottom: 12px; padding: 12px; background: var(--teal-soft); border-radius: 8px; color: var(--ink-2); font-size: 12.5px; white-space: pre-wrap; }
 .plaza-filter { display: grid; grid-template-columns: 36px minmax(0, 1fr); align-items: start; gap: 4px; margin-top: 8px; }
 .plaza-filter > span { padding-top: 7px; color: var(--muted); font-size: 12px; font-weight: 600; }

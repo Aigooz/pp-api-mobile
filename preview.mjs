@@ -6,7 +6,7 @@ import { Readable } from 'node:stream';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), 'app', 'src', 'main', 'assets', 'www');
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.jpg': 'image/jpeg', '.png': 'image/png', '.svg': 'image/svg+xml', '.woff2': 'font/woff2' };
-const upstreams = { site: 'https://ipkey.vip', model: 'https://api.ipkey.vip', canvas: 'https://canvas.ipkey.vip' };
+const upstreams = { site: 'https://ipkey.vip', page: 'https://ipkey.vip', model: 'https://api.ipkey.vip', canvas: 'https://canvas.ipkey.vip' };
 const forwardHeaders = ['accept', 'accept-language', 'authorization', 'content-type', 'x-user-ui-request', 'x-model-channel-id'];
 // Ports 6665-6669 are browser-blocked (ERR_UNSAFE_PORT). Tests previously requested
 // port 0, so CI could intermittently receive one of them and fail before the app loaded.
@@ -50,18 +50,20 @@ export function createPreviewServer() {
     let url;
     try { url = new URL(req.url, `http://${host}`); } catch { res.writeHead(400).end(); return; }
     if (url.pathname.startsWith('/__proxy/')) {
-      const match = url.pathname.match(/^\/__proxy\/(site|model|canvas)(\/.*)$/);
+      const match = url.pathname.match(/^\/__proxy\/(site|page|model|canvas)(\/.*)$/);
       const publicStatus = match && match[1] === 'site' && match[2] === '/api/public/channel-status';
       const publicRankings = match && match[1] === 'site' && match[2] === '/api/rankings';
       const daycardInfo = match && match[1] === 'site' && match[2] === '/api/daycard/info';
       const daycardBuy = match && match[1] === 'site' && match[2] === '/api/daycard/buy';
+      const rankingsPage = match && match[1] === 'page' && match[2] === '/rankings.html';
       const canvasApi = match && match[1] === 'canvas' &&
         (match[2].startsWith('/api/v1/canvas/image-tasks') || ['/api/settings', '/api/prompts', '/api/auth/me', '/sso/api'].some(path => match[2].startsWith(path)));
       const allowed = match && (match[1] === 'site' ? match[2].startsWith('/api/v1/') || publicStatus || publicRankings || daycardInfo || daycardBuy :
+        match[1] === 'page' ? rankingsPage :
         match[1] === 'canvas' ? canvasApi : match[2].startsWith('/v1/'));
       if (!allowed || req.headers['x-pp-preview'] !== '1' ||
           (publicStatus && req.method !== 'GET') ||
-          (publicRankings && req.method !== 'GET') ||
+          (publicRankings && req.method !== 'GET') || (rankingsPage && req.method !== 'GET') ||
           (daycardInfo && req.method !== 'GET') || (daycardBuy && req.method !== 'POST') ||
           !['GET', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method) ||
           (req.headers.origin && req.headers.origin !== `http://${host}`) ||
@@ -73,6 +75,7 @@ export function createPreviewServer() {
       for (const name of forwardHeaders) if (req.headers[name]) headers[name] = req.headers[name];
       const upstreamUrl = new URL(match[2] + url.search, upstreams[match[1]]);
       if (!(match[1] === 'site' ? upstreamUrl.pathname.startsWith('/api/v1/') || publicStatus || publicRankings || daycardInfo || daycardBuy :
+        match[1] === 'page' ? rankingsPage :
         match[1] === 'canvas' ? (upstreamUrl.pathname.startsWith('/api/v1/canvas/image-tasks') ||
           ['/api/settings', '/api/prompts', '/api/auth/me', '/sso/api'].some(path => upstreamUrl.pathname.startsWith(path))) :
         upstreamUrl.pathname.startsWith('/v1/'))) {

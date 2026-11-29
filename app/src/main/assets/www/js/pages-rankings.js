@@ -432,6 +432,8 @@
     var qualityHost = h('div', { class: 'rankings-quality' });
     var sourceWarning = h('div', { class: 'rankings-source-warning', role: 'status' });
     sourceWarning.hidden = true;
+    var snapshotNote = h('div', { class: 'rankings-snapshot-note', role: 'status' });
+    snapshotNote.hidden = true;
     var reload = h('button', {
       class: 'icon-btn', type: 'button', title: '刷新平台数据', 'aria-label': '刷新平台数据',
       html: U.ic('refresh', 18), onclick: function () { load(true); }
@@ -453,6 +455,7 @@
           h('span', null, '自动刷新'), refreshStatus)));
     host.appendChild(controls);
     var content = h('div'); host.appendChild(content);
+    content.appendChild(snapshotNote);
 
     var summaryHost = h('section', { class: 'rankings-summary' });
     var trendSection = h('section', { class: 'rankings-panel rankings-trend-panel' },
@@ -588,7 +591,10 @@
       qualityHost.appendChild(latencyStrip(latency));
       qualityHost.appendChild(shapePanel(stream, data.users || {}, requests));
       var generated = timestamp(data.generated_at);
-      state.textContent = '实时';
+      state.textContent = data.__snapshot ? '站点快照' : '实时';
+      snapshotNote.hidden = !data.__snapshot;
+      snapshotNote.textContent = data.__snapshot ?
+        '实时接口暂不可用，当前显示站点快照。接口恢复后会自动切回实时数据。' : '';
       updatedNode.textContent = '更新于 ' + generated;
     }
 
@@ -634,7 +640,12 @@
       }
       var sequence = ++requestToken;
       var requestedPeriod = period, requestedStep = period === 'rt' ? '1m' : '';
-      Api.rankings(requestedPeriod, requestedStep).then(function (result) {
+      Api.rankings(requestedPeriod, requestedStep).catch(function () {
+        return Api.rankingsSnapshot(requestedPeriod).then(function (snapshot) {
+          snapshot.__snapshot = true;
+          return snapshot;
+        });
+      }).then(function (result) {
         if (sequence !== requestToken || !App.isPageRetained(host)) return;
         if (requestedPeriod !== period) {
           queued = true;
@@ -653,8 +664,8 @@
         }
         failedAt = Date.now();
         failureCount++;
-        state.textContent = data ? '更新失败，显示上次数据' : '平台数据加载失败';
-        if (data && updatedNode.textContent) {
+        state.textContent = data ? (data.__snapshot ? '站点快照' : '更新失败，显示上次数据') : '平台数据加载失败';
+        if (data && !data.__snapshot && updatedNode.textContent) {
           updatedNode.textContent = updatedNode.textContent.replace(/^更新于 /, '上次更新于 ');
         }
         if (!data) {

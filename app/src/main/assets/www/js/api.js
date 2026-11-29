@@ -7,11 +7,13 @@
   var API = ORIGIN + '/api/v1';
   var V1 = 'https://api.ipkey.vip/v1';
   var CANVAS = 'https://canvas.ipkey.vip';
+  var RANKINGS_PAGE = ORIGIN + '/rankings.html';
 
   function browserUrl(url) {
     if (global.location.hostname !== '127.0.0.1') return url;
     if (url === ORIGIN + '/api/public/channel-status') return '/__proxy/site/api/public/channel-status';
     if (url.indexOf(ORIGIN + '/api/rankings') === 0) return '/__proxy/site' + url.slice(ORIGIN.length);
+    if (url === RANKINGS_PAGE) return '/__proxy/page/rankings.html';
     if (url.indexOf(ORIGIN + '/api/daycard/') === 0) return '/__proxy/site' + url.slice(ORIGIN.length);
     if (url.indexOf(API + '/') === 0) return '/__proxy/site' + url.slice(ORIGIN.length);
     if (url.indexOf(V1 + '/') === 0) return '/__proxy/model' + url.slice('https://api.ipkey.vip'.length);
@@ -615,6 +617,44 @@
     throw mkErr(res.status >= 400 ? res.status : 400, j.code || 'CANVAS_ERROR', localize(message));
   }
 
+  function rankingsSnapshot(res) {
+    if (res.status < 200 || res.status >= 300) {
+      throw mkErr(res.status, 'RANKINGS_SNAPSHOT', '平台快照加载失败');
+    }
+    var html = String(res.text || '');
+    var marker = 'const DATA = ';
+    var markerAt = html.indexOf(marker);
+    var start = markerAt < 0 ? -1 : html.indexOf('{', markerAt + marker.length);
+    if (start < 0) throw mkErr(res.status, 'RANKINGS_SNAPSHOT', '平台快照格式已变化');
+    var depth = 0, quoted = false, escaped = false, end = -1;
+    for (var i = start; i < html.length; i++) {
+      var ch = html.charAt(i);
+      if (quoted) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') quoted = false;
+      } else if (ch === '"') {
+        quoted = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}' && --depth === 0) {
+        end = i + 1;
+        break;
+      }
+    }
+    if (end <= start) throw mkErr(res.status, 'RANKINGS_SNAPSHOT', '平台快照格式已变化');
+    var parsed;
+    try {
+      parsed = JSON.parse(html.slice(start, end));
+    } catch (error) {
+      throw mkErr(res.status, 'RANKINGS_SNAPSHOT', '平台快照解析失败');
+    }
+    if (!parsed || typeof parsed !== 'object') {
+      throw mkErr(res.status, 'RANKINGS_SNAPSHOT', '平台快照为空');
+    }
+    return parsed;
+  }
+
   function handleDaycard(res, value) {
     if (res.status < 200 || res.status >= 300) {
       var message = value && (value.error || value.message);
@@ -708,6 +748,18 @@
         var data = parse(res);
         if (res.status < 200 || res.status >= 300 || !data || !Array.isArray(data.labels) || !data.summary) {
           throw mkErr(res.status, 'RANKINGS', '平台数据加载失败，请稍后重试');
+        }
+        return data;
+      });
+    },
+    rankingsSnapshot: function (period) {
+      return request('GET', RANKINGS_PAGE, {
+        'Accept': 'text/html',
+        'Accept-Language': 'zh'
+      }).then(rankingsSnapshot).then(function (snapshots) {
+        var data = snapshots[period];
+        if (!data || !Array.isArray(data.labels) || !data.summary) {
+          throw mkErr(0, 'RANKINGS_SNAPSHOT', '所选周期暂无站点快照');
         }
         return data;
       });

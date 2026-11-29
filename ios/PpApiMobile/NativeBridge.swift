@@ -218,6 +218,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler, URLSessionDataDelega
               ["GET", "POST", "PUT", "PATCH", "DELETE"].contains(method.uppercased()),
               (url.path != "/api/public/channel-status" || method.uppercased() == "GET"),
               (url.path != "/api/rankings" || method.uppercased() == "GET"),
+              (url.path != "/rankings.html" || method.uppercased() == "GET"),
               (url.path != "/api/daycard/info" || method.uppercased() == "GET"),
               (url.path != "/api/daycard/buy" || method.uppercased() == "POST") else {
             fail(body["id"] as? String, isStream: isStream, message: "不支持的网络请求")
@@ -632,7 +633,8 @@ final class NativeBridge: NSObject, WKScriptMessageHandler, URLSessionDataDelega
               url.port == nil || url.port == 443,
               let host = url.host?.lowercased() else { return false }
         if host == "ipkey.vip" {
-            return url.path.hasPrefix("/api/v1/") || url.path == "/api/public/channel-status"
+            return url.path.hasPrefix("/api/v1/") || url.path == "/rankings.html"
+                || url.path == "/api/public/channel-status"
                 || url.path == "/api/rankings"
                 || url.path == "/api/daycard/info" || url.path == "/api/daycard/buy"
         }

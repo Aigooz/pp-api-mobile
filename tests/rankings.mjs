@@ -13,6 +13,7 @@ const requests = [];
 let empty = false;
 let fail = false;
 let delay = 0;
+let snapshotFailures = false;
 page.on('pageerror', error => errors.push(error.message));
 const ok = data => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
 
@@ -49,11 +50,17 @@ function dataFor(period, step) {
 let currentVisibleTokenTotal = 0;
 await page.route('**/__proxy/**', async route => {
   const url = new URL(route.request().url());
-  const path = url.pathname.replace(/^\/__proxy\/(site|model)/, '');
+  const path = url.pathname.replace(/^\/__proxy\/(site|page|model)/, '');
   if (path === '/api/v1/settings/public') return route.fulfill(ok({ site_name: 'Pp API' }));
   if (path === '/api/v1/auth/me') return route.fulfill(ok({ id: 1, email: 'test@example.test' }));
   if (path === '/api/v1/model-plaza') return route.fulfill(ok({ groups: [{ id: 1, name: 'Test', models: [{ name: 'demo', pricing: { billing_mode: 'token' } }] }] }));
   if (path === '/api/public/channel-status') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ updatedAt: new Date().toISOString(), items: [] }) });
+  if (path === '/rankings.html') {
+    const snapshots = { today: dataFor('today'), week: dataFor('week'), month: dataFor('month'), year: dataFor('year'), rt: dataFor('rt', '1m') };
+    if (snapshotFailures) return route.fulfill({ status: 200, contentType: 'text/html', body: '<html></html>' });
+    return route.fulfill({ status: 200, contentType: 'text/html',
+      body: '<html><script>const DATA = ' + JSON.stringify(snapshots) + ';</script></html>' });
+  }
   if (path === '/api/rankings') {
     const period = url.searchParams.get('period') || 'today';
     const step = url.searchParams.get('step') || '';
@@ -170,19 +177,36 @@ try {
   await page.evaluate(() => App.go('#/home', true));
   await page.evaluate(() => App.go('#/rankings', true));
   await page.locator('.rankings-page').waitFor();
-  await page.getByText('平台数据加载失败').waitFor();
+  await page.waitForFunction(() => document.querySelector('.rankings-state').textContent === '站点快照');
+  await page.locator('.rankings-summary').waitFor();
   const failedRequests = requests.length;
   await page.waitForTimeout(1500);
   assert.ok(requests.length - failedRequests <= 1, 'first-load failures must not create a request loop');
   fail = false;
-  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await page.getByRole('button', { name: '刷新平台数据' }).click();
   await page.getByText('请求数', { exact: true }).waitFor();
 
   fail = true;
   await page.getByRole('button', { name: '刷新平台数据' }).click();
-  await page.getByText('更新失败，显示上次数据').waitFor();
+  await page.locator('.rankings-snapshot-note').waitFor();
+  assert.equal(await page.locator('.rankings-state').innerText(), '站点快照');
   assert.match(await page.locator('.rankings-summary').innerText(), /123,456/);
   fail = false;
+  assert.match(await page.locator('.rankings-snapshot-note').innerText(), /当前显示站点快照/);
+  await page.getByRole('button', { name: '刷新平台数据' }).click();
+  await page.waitForFunction(() => document.querySelector('.rankings-state').textContent === '实时');
+  await page.locator('.rankings-snapshot-note').waitFor({ state: 'hidden' });
+
+  snapshotFailures = true;
+  fail = true;
+  await page.evaluate(() => App.go('#/home', true));
+  await page.evaluate(() => App.go('#/rankings', true));
+  await page.locator('.rankings-page').waitFor();
+  await page.getByText('平台数据加载失败').waitFor();
+  fail = false;
+  snapshotFailures = false;
+  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await page.getByText('请求数', { exact: true }).waitFor();
 
   currentVisibleTokenTotal = 296216240;
   await page.locator('.rankings-page').evaluate(node => node.dispatchEvent(new CustomEvent('pp:page-refresh', { bubbles: true })));
