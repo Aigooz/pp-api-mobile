@@ -93,7 +93,7 @@ try {
   await page.getByText('请求数', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => location.hash), '#/rankings');
   assert.equal(await page.locator('.tab.active').getAttribute('data-tab'), 'plaza');
-  assert.equal(await page.locator('.model-tabs button').count(), 3);
+  assert.equal(await page.locator('.model-tabs button').count(), 4);
   assert.equal(await page.locator('.model-tabs button.active').innerText(), '平台数据');
   assert.ok(requests.at(-1).period === 'today');
 

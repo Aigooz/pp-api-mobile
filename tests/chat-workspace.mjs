@@ -11,7 +11,7 @@ let completionCalls = 0;
 let requestGate = null;
 const screenshotDir = process.env.PP_TEST_SCREENSHOTS;
 if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
-const longModel = 'gpt-image-' + 'long-model-name-'.repeat(8);
+const longModel = 'claude-sonnet-' + 'long-model-name-'.repeat(8);
 
 async function setup(engine) {
   const browser = await engine.launch({ headless: true });
@@ -70,7 +70,7 @@ async function setup(engine) {
     if (path === '/v1/models') return route.fulfill({
       status: 200,
       contentType: 'application/json',
-      body: JSON.stringify({ data: [{ id: 'demo-model', context_length: 16384 }, { id: longModel }] })
+      body: JSON.stringify({ data: [{ id: 'demo-model', context_length: 16384 }, { id: longModel }, { id: 'gpt-image-2.6' }] })
     });
     if (path === '/v1/chat/completions') {
       completionCalls++;
@@ -222,6 +222,7 @@ try {
 
           await page.locator('.chat-toolbar .chip').first().click();
           await page.locator('.chat-model-picker .list-item').nth(1).waitFor();
+          assert.equal(await page.locator('.chat-model-picker').getByText('gpt-image-2.6', { exact: true }).count(), 0);
           await checkPickerLayout(page, '.chat-model-picker', `${name} models ${width} ${theme}`);
           if (screenshotDir) await page.screenshot({ path: `${screenshotDir}/${name}-models-${width}-${theme}.png`, animations: 'disabled' });
           await closeSheet(page);

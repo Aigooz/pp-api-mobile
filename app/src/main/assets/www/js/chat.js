@@ -70,7 +70,11 @@
   }
 
   function md(text) {
-    try { return markdown ? markdown.render(String(text || '')) : U.esc(text || ''); }
+    text = String(text || '');
+    if (/<svg\b|&lt;svg\b|data:image\/svg/i.test(text)) {
+      return '<p class="tiny muted">接口返回了图片标记数据，原始 SVG 源码已隐藏</p>';
+    }
+    try { return markdown ? markdown.render(text) : U.esc(text); }
     catch (e) { return U.esc(text || ''); }
   }
 
@@ -84,34 +88,9 @@
     return Math.ceil(ascii / 4 + other * 1.3);
   }
 
-  function isImageModel(name) {
+  function isImageModel(name, mode) {
+    if (mode && String(mode).toLowerCase() !== 'token') return true;
     return /(gpt-image|dall-?e|flux|seedream|imagen|wanx|qwen-image|nano-banana|midjourney|ideogram|recraft)/i.test(String(name || ''));
-  }
-
-  function imageDataUri(value) {
-    var base64 = String(value || '').replace(/\s+/g, '');
-    var mime = /^\/9j\//.test(base64) ? 'image/jpeg' :
-      /^R0lGOD/.test(base64) ? 'image/gif' :
-      /^UklGR/.test(base64) ? 'image/webp' : 'image/png';
-    return 'data:' + mime + ';base64,' + base64;
-  }
-
-  function extractImage(data) {
-    var items = (data && (data.data || data.images || data.output || data.results)) || [];
-    if (!Array.isArray(items)) items = [items];
-    for (var i = 0; i < items.length; i++) {
-      var item = items[i];
-      if (typeof item === 'string') {
-        if (/^(https?:|data:)/.test(item)) return item;
-        continue;
-      }
-      if (!item) continue;
-      var base64 = item.b64_json || item.base64 || item.image_base64 || item.b64;
-      if (base64) return String(base64).indexOf('data:') === 0 ? base64 : imageDataUri(base64);
-      var url = item.url || item.image_url || item.image || (item.image && item.image.url);
-      if (url) return url;
-    }
-    return data && typeof data.url === 'string' ? data.url : '';
   }
 
   function extractText(data) {
@@ -145,6 +124,7 @@
 
   function prettyErr(error) {
     var text = String(error || '').trim();
+    if (/<svg\b|<html\b|data:image\/svg/i.test(text)) return '接口返回了不可直接显示的图片内容';
     if (/^<(!doctype|html)/i.test(text)) return '服务返回了网页错误页（可能被网关或代理拦截）';
     try {
       var parsed = JSON.parse(text);
@@ -198,7 +178,7 @@
     return h('div', { class: 'msg-actions ' + (className || '') }, items);
   }
 
-  function renderChat(options) {
+  function renderChat() {
     if (!Api.AUTH.isLogged()) return global.PagesUser.needLogin();
     if (activeChat) activeChat();
 
@@ -213,17 +193,12 @@
       Store.save(accountId, state);
     }
     if (global.S.useSelectedChatModel && global.S.chatModel) {
-      session.model = global.S.chatModel;
+      session.model = isImageModel(global.S.chatModel) ? '' : global.S.chatModel;
       global.S.useSelectedChatModel = false;
     }
-    options = options || {};
-    if (global.S.chatImageMode) {
-      options.composerMode = 'image';
-      global.S.chatImageMode = false;
-    }
-    if (options.composerMode === 'image') {
-      session.composerMode = 'image';
-      saveSoon();
+    if (isImageModel(session.model)) {
+      session.model = '';
+      if (isImageModel(global.S.chatModel)) global.S.chatModel = '';
     }
 
     var disposed = false;
@@ -244,24 +219,6 @@
     var testOverlay = null;
     var paintTestDialog = null;
     var storageWarningShown = false;
-    var imageMode = session.composerMode === 'image';
-    var imageConfig = null;
-    var imageConfigPromise = null;
-    var imageModel = session.imageModel || '';
-    var imageReference = null;
-    var imageSubmitting = false;
-    var imagePollTimer = 0;
-    var imagePollInFlight = false;
-    var imageModeButton;
-    var imageSettingsButton;
-    var imageReferenceButton;
-    var imageCountButton;
-    var imagePromptsButton;
-    var imageReferencePreview;
-    var imageFileInput;
-    var imageStatus;
-    var imageSettingsLabel;
-    var imageCountLabel;
 
     function isCurrent() {
       return !disposed && Api.AUTH.matches(authContext) && Api.AUTH.currentId() === accountId;
@@ -316,10 +273,7 @@
       abortGeneration(false);
       if (draftTimer) clearTimeout(draftTimer);
       if (saveTimer) clearTimeout(saveTimer);
-      if (imagePollTimer) clearTimeout(imagePollTimer);
       if (scrollFrame) cancelAnimationFrame(scrollFrame);
-      if (composerResizeObserver) composerResizeObserver.disconnect();
-      global.removeEventListener('resize', syncComposerSpace);
       page.removeEventListener('pp:page-activate', onActivate);
       page.removeEventListener('pp:page-deactivate', onDeactivate);
       page.removeEventListener('pp:page-dispose', onDispose);
@@ -361,48 +315,9 @@
       class: 'send-btn', type: 'button', html: U.ic('send', 18),
       'aria-label': '发送消息', title: '发送消息'
     });
-    var chatModeButton = h('button', { type: 'button', class: 'chat-mode-choice active', 'data-mode': 'chat', 'aria-pressed': 'true',
-      onclick: function () { setImageMode(false); } }, h('span', { html: U.ic('chat', 15) }), '对话');
-    imageModeButton = h('button', { type: 'button', class: 'chat-mode-choice', 'data-mode': 'image', 'aria-pressed': 'false',
-      onclick: function () { setImageMode(true); } }, h('span', { html: U.ic('image', 15) }), h('span', null, '生图'));
-    imageReferenceButton = h('button', { type: 'button', class: 'chat-image-tool', title: '添加参考图',
-      'aria-label': '添加参考图', onclick: chooseImageReference }, h('span', { html: U.ic('image', 16) }));
-    imageSettingsButton = h('button', { type: 'button', class: 'chat-image-tool chat-image-settings-button',
-      title: '生图比例和质量', 'aria-label': '生图比例和质量', onclick: openImageSettings },
-      h('span', { html: U.ic('sliders', 15) }), imageSettingsLabel = h('span', null, '1:1 · 自动'));
-    imageCountButton = h('button', { type: 'button', class: 'chat-image-tool chat-image-count-button',
-      title: '生成数量', 'aria-label': '生成数量', onclick: openImageCount },
-      h('span', { html: U.ic('copy', 15) }), imageCountLabel = h('span', null, '1 张'));
-    imagePromptsButton = h('button', { type: 'button', class: 'chat-image-tool chat-image-prompts-button',
-      title: '提示词灵感', 'aria-label': '提示词灵感', onclick: openImagePrompts },
-      h('span', { html: U.ic('sparkle', 15) }));
-    imageStatus = h('div', { class: 'chat-image-status', role: 'status', hidden: true });
-    imageReferencePreview = h('div', { class: 'chat-image-reference-preview', hidden: true });
-    imageFileInput = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true,
-      'aria-label': '选择参考图', onchange: onImageFileSelected });
-    var composer = h('div', { class: 'composer chat-composer' },
-      h('div', { class: 'chat-compose-head' },
-        h('div', { class: 'chat-compose-segment', role: 'group', 'aria-label': '输入模式' }, chatModeButton, imageModeButton),
-        h('div', { class: 'chat-compose-tools' }, imageReferenceButton, imageSettingsButton, imageCountButton, imagePromptsButton)),
-      imageStatus,
-      imageReferencePreview,
-      imageFileInput,
+    page.appendChild(h('div', { class: 'composer' },
       h('div', { class: 'composer-box' }, input, send),
-      h('div', { class: 'composer-footer' }, info, tokenButton));
-    page.appendChild(composer);
-
-    var composerResizeObserver = null;
-    function syncComposerSpace() {
-      if (!composer.isConnected) return;
-      var height = Math.ceil(composer.getBoundingClientRect().height);
-      if (height > 0) document.documentElement.style.setProperty('--chat-composer-height', height + 'px');
-    }
-    if (global.ResizeObserver) {
-      composerResizeObserver = new ResizeObserver(syncComposerSpace);
-      composerResizeObserver.observe(composer);
-    }
-    global.addEventListener('resize', syncComposerSpace);
-    global.requestAnimationFrame(syncComposerSpace);
+      h('div', { class: 'composer-footer' }, info, tokenButton)));
 
     function activeKey() {
       return keys.filter(function (key) {
@@ -410,615 +325,6 @@
       })[0] || keys.filter(function (key) {
         return String(key.status) === 'active';
       })[0] || keys[0] || null;
-    }
-
-    function imageSettings() {
-      if (!session.imageSettings) session.imageSettings = { size: '1024x1024', quality: 'auto', count: 1 };
-      return session.imageSettings;
-    }
-
-    function setImageMode(enabled) {
-      imageMode = !!enabled;
-      session.composerMode = imageMode ? 'image' : 'chat';
-      if (imageMode) {
-        imageModel = session.imageModel || imageModel || 'gpt-image-2.6';
-        loadImageConfig().catch(function () {});
-      }
-      saveSoon();
-      paintInfo();
-      paintComposerMode();
-      paint();
-      input.focus();
-    }
-
-    function modeLabel() { return imageMode ? '生图' : '对话'; }
-
-    function imageSizeLabel(value) {
-      var item = (global.PagesImage.sizes || []).filter(function (entry) { return entry.size === value; })[0];
-      return item ? item.label : '1:1';
-    }
-
-    function imageQualityLabel(value) {
-      return ({ auto: '自动', low: '低', medium: '中', high: '高' })[value] || '自动';
-    }
-
-    function openImageSettings() {
-      var settings = imageSettings();
-      var sizes = h('div', { class: 'chat-image-size-grid' });
-      (global.PagesImage.sizes || []).forEach(function (item) {
-        sizes.appendChild(h('button', {
-          type: 'button', class: 'chat-image-choice' + (settings.size === item.size ? ' active' : ''), 'data-size': item.size,
-          'aria-pressed': settings.size === item.size ? 'true' : 'false', onclick: function () {
-            settings.size = item.size;
-            saveNow();
-            paintComposerMode();
-            updateImageSettingsChoices(sizes, quality);
-          }
-        }, h('span', { class: 'chat-image-shape chat-image-shape-' + item.key }), h('b', null, item.label), h('small', null, item.size)));
-      });
-      var quality = h('div', { class: 'chat-image-quality' });
-      ['auto', 'low', 'medium', 'high'].forEach(function (value) {
-        quality.appendChild(h('button', {
-          type: 'button', class: 'chat-image-quality-choice' + (settings.quality === value ? ' active' : ''), 'data-quality': value,
-          'aria-pressed': settings.quality === value ? 'true' : 'false', onclick: function () {
-            settings.quality = value;
-            saveNow();
-            paintComposerMode();
-            updateImageSettingsChoices(sizes, quality);
-          }
-        }, imageQualityLabel(value)));
-      });
-      U.sheet({ title: '生图设置', body: h('div', { class: 'chat-image-settings-sheet' },
-        h('div', { class: 'chat-image-sheet-label' }, '画面比例'), sizes,
-        h('div', { class: 'chat-image-sheet-label' }, '生成质量'), quality,
-        h('p', { class: 'chat-image-sheet-hint' }, '每张图片单独计入平台用量，生成中的任务会在离开对话后继续。')) });
-    }
-
-    function updateImageSettingsChoices(sizes, quality) {
-      Array.prototype.forEach.call(sizes.children, function (button) {
-        var selected = button.getAttribute('data-size') === imageSettings().size;
-        button.classList.toggle('active', selected);
-        button.setAttribute('aria-pressed', selected ? 'true' : 'false');
-      });
-      Array.prototype.forEach.call(quality.children, function (button) {
-        var selected = button.getAttribute('data-quality') === imageSettings().quality;
-        button.classList.toggle('active', selected);
-        button.setAttribute('aria-pressed', selected ? 'true' : 'false');
-      });
-    }
-
-    function openImageCount() {
-      var settings = imageSettings();
-      var choices = h('div', { class: 'chat-image-count-grid' });
-      [1, 2, 3, 4].forEach(function (value) {
-        choices.appendChild(h('button', {
-          type: 'button', class: 'chat-image-count-choice' + (settings.count === value ? ' active' : ''),
-          'aria-pressed': settings.count === value ? 'true' : 'false', onclick: function () {
-            settings.count = value;
-            U.closeOverlay();
-            saveNow();
-            paintComposerMode();
-          }
-        }, h('b', null, String(value)), h('span', null, '张')));
-      });
-      U.sheet({ title: '生成数量', body: h('div', { class: 'chat-image-count-sheet' }, choices,
-        h('p', { class: 'chat-image-sheet-hint' }, '多张结果会作为同一条助手消息展示。')) });
-    }
-
-    function paintComposerMode() {
-      if (!imageModeButton) return;
-      imageModeButton.lastElementChild.textContent = modeLabel();
-      imageModeButton.setAttribute('aria-pressed', imageMode ? 'true' : 'false');
-      chatModeButton.setAttribute('aria-pressed', imageMode ? 'false' : 'true');
-      chatModeButton.classList.toggle('active', !imageMode);
-      imageModeButton.classList.toggle('active', imageMode);
-      if (imageSettingsButton) {
-        imageSettingsButton.hidden = !imageMode;
-        var settings = imageSettings();
-        imageSettingsLabel.textContent = imageSizeLabel(settings.size) + ' · ' + imageQualityLabel(settings.quality);
-      }
-      if (imageReferenceButton) {
-        imageReferenceButton.hidden = !imageMode;
-        imageReferenceButton.classList.toggle('has-reference', !!imageReference);
-        imageReferenceButton.setAttribute('aria-label', imageReference ? '已添加参考图' : '添加参考图');
-      }
-      if (imageCountButton) {
-        imageCountButton.hidden = !imageMode;
-        imageCountLabel.textContent = imageSettings().count + ' 张';
-      }
-      if (imagePromptsButton) imagePromptsButton.hidden = !imageMode;
-      keyChip.hidden = imageMode;
-      testBtn.hidden = imageMode;
-      tokenButton.hidden = imageMode;
-      if (imageReferencePreview) {
-        imageReferencePreview.innerHTML = '';
-        imageReferencePreview.hidden = !imageMode || !imageReference;
-        if (imageMode && imageReference) imageReferencePreview.appendChild(h('div', { class: 'chat-image-reference' },
-          h('img', { src: imageReference.dataUrl, alt: '参考图' }),
-          h('span', null, imageReference.name || '参考图'),
-          h('button', { type: 'button', class: 'icon-btn', 'aria-label': '移除参考图', onclick: function () {
-            imageReference = null;
-            paintComposerMode();
-          } }, h('span', { html: U.ic('close', 15) }))));
-      }
-      chatModeButton.parentElement.classList.toggle('is-image', imageMode);
-      if (imageStatus) {
-        imageStatus.hidden = !imageMode || !imageStatus.textContent;
-        imageStatus.classList.toggle('error', imageStatus.dataset.state === 'error');
-        imageStatus.classList.toggle('active', imageStatus.dataset.state !== 'error');
-      }
-      modelChip.firstChild.textContent = imageMode ? (imageModel || '选择图片模型') : (session.model || '选择模型');
-      input.placeholder = imageMode ? '描述你想生成的画面…' : '输入消息';
-      send.disabled = imageSubmitting;
-      send.innerHTML = streaming ? U.ic('close', 18) : imageSubmitting ? U.ic('clock', 18) : imageMode ? U.ic('sparkle', 18) : U.ic('send', 18);
-      send.classList.toggle('is-image', imageMode);
-      send.setAttribute('aria-label', streaming ? '停止生成' : imageSubmitting ? '正在提交图片任务' : imageMode ? '生成图片' : '发送消息');
-      send.title = streaming ? '停止生成' : imageSubmitting ? '正在提交图片任务' : imageMode ? '生成图片' : '发送消息';
-    }
-
-    function chooseImageReference() {
-      if (!imageMode) return;
-      if (!(global.Native && typeof global.Native.pickImage === 'function')) {
-        imageFileInput.click();
-        return;
-      }
-      var picked = global.PagesImage.pickNativeImage();
-      picked.then(function (image) {
-        if (!image) return;
-        imageReference = global.PagesImage.validateReference(image);
-        paintComposerMode();
-        U.toast('参考图已添加', 'ok');
-      }).catch(function (error) {
-        U.toast(String(error && error.message || '参考图读取失败'), 'err');
-      });
-    }
-
-    function onImageFileSelected(event) {
-      var file = event.target.files && event.target.files[0];
-      event.target.value = '';
-      if (!file) return;
-      var reader = new FileReader();
-      reader.onload = function () {
-        try {
-          imageReference = global.PagesImage.validateReference({
-            dataUrl: String(reader.result || ''), mime: file.type, name: file.name, size: file.size
-          });
-          paintComposerMode();
-          U.toast('参考图已添加', 'ok');
-        } catch (error) { U.toast(error.message || '参考图读取失败', 'err'); }
-      };
-      reader.onerror = function () { U.toast('参考图读取失败', 'err'); };
-      reader.readAsDataURL(file);
-    }
-
-    function openImagePrompts() {
-      if (!imageConfig) {
-        loadImageConfig().then(openImagePrompts).catch(function () {});
-        return;
-      }
-      var host = h('div', { class: 'chat-image-prompts' }, h('div', { class: 'image-gallery-skeleton' },
-        [0, 1, 2, 3].map(function () { return h('span', { class: 'skeleton' }); })));
-      U.sheet({ title: '提示词灵感', body: host });
-      Api.canvasPrompts(1, 12).then(function (result) {
-        var items = arrOf(result).filter(function (item) { return item && item.prompt; });
-        host.innerHTML = '';
-        if (!items.length) {
-          host.appendChild(C.emptyState('暂时没有提示词灵感', '稍后再试试', 'sparkle'));
-          return;
-        }
-        items.forEach(function (item) {
-          host.appendChild(h('button', { type: 'button', class: 'chat-image-prompt', onclick: function () {
-            input.value = String(item.prompt || '');
-            saveDraft();
-            autoGrow();
-            U.closeOverlay();
-            input.focus();
-            paintInfo();
-          } }, h('strong', null, String(item.title || item.category || '提示词')),
-            h('small', null, String(item.prompt || '').slice(0, 125))));
-        });
-      }).catch(function () {
-        host.innerHTML = '';
-        host.appendChild(h('div', { class: 'empty' }, h('p', null, '提示词暂时加载失败')));
-      });
-    }
-
-    function loadImageConfig(force) {
-      if (imageConfig && !force) return Promise.resolve(imageConfig);
-      if (imageConfigPromise && !force) return imageConfigPromise;
-      imageStatus.textContent = '正在读取生图配置…';
-      imageStatus.dataset.state = 'loading';
-      paintComposerMode();
-      imageConfigPromise = Api.canvasConfig().then(function (config) {
-        if (!isCurrent()) return config;
-        imageConfig = config;
-        imageModel = session.imageModel || global.PagesImage.modelOf(config);
-        session.imageModel = imageModel;
-        saveSoon();
-        imageStatus.textContent = '';
-        imageStatus.dataset.state = '';
-        imageStatus.dataset.error = '';
-        paintComposerMode();
-        paintInfo();
-        var jwtPromise = App.canvasSession();
-        return jwtPromise.then(function (jwt) {
-          resumeCanvasTasks(jwt);
-          return config;
-        });
-      }).catch(function (error) {
-        if (isCurrent()) {
-          imageStatus.textContent = global.PagesImage.errorMessage(error);
-          imageStatus.dataset.state = 'error';
-          paintComposerMode();
-        }
-        throw error;
-      }).then(function (config) {
-        imageConfigPromise = null;
-        return config;
-      }, function (error) {
-        imageConfigPromise = null;
-        throw error;
-      });
-      return imageConfigPromise;
-    }
-
-    function selectImageModel() {
-      loadImageConfig().then(function (config) {
-        var data = config && (config.data || config) || {};
-        var channel = data.modelChannel || data.model_channel || {};
-        var models = Array.isArray(channel.availableModels) ? channel.availableModels.filter(Boolean) : [];
-        if (imageModel && models.indexOf(imageModel) < 0) models.unshift(imageModel);
-        if (!models.length) models.push(global.PagesImage.modelOf(config));
-        var host = h('div', { class: 'chat-image-models' });
-        models.forEach(function (name) {
-          host.appendChild(h('button', { type: 'button', class: 'list-item', onclick: function () {
-            imageModel = name;
-            session.imageModel = name;
-            saveNow();
-            U.closeOverlay();
-            paintComposerMode();
-            paintInfo();
-          } }, h('span', { class: 'li-icon', html: U.ic('image', 17) }),
-            h('div', { class: 'li-body' }, h('div', { class: 'li-title' }, name)),
-            name === imageModel ? h('span', { class: 'badge teal' }, '当前') : null));
-        });
-        U.sheet({ title: '图片模型', body: host });
-      }).catch(function () {});
-    }
-
-    function imageResultUrls(message) {
-      var urls = (message && message.imageResults || []).map(function (result) { return result.url; }).filter(Boolean);
-      return urls.length ? urls : message && message.imageUrls || [];
-    }
-
-    function messageHasCanvasTasks(message) {
-      return !!(message && message.role === 'assistant' && message.imageSource === 'canvas' &&
-        (message.pending || (message.imageResults || []).some(function (result) {
-          return ['queued', 'pending', 'submitted', 'starting', 'running', 'processing', 'in_progress', 'in-progress', 'generating'].indexOf(String(result.status || '').toLowerCase()) >= 0;
-        })));
-    }
-
-    function allCanvasResults() {
-      var results = [];
-      (session.nodes || []).forEach(function (node) {
-        (node.messages || []).forEach(function (message) {
-          if (!messageHasCanvasTasks(message)) return;
-          (message.imageResults || []).forEach(function (result) {
-            if (result.taskId && ['completed', 'complete', 'done', 'succeeded', 'success', 'failed', 'error', 'cancelled', 'canceled'].indexOf(String(result.status || '').toLowerCase()) < 0) {
-              results.push({ node: node, message: message, result: result });
-            }
-          });
-        });
-      });
-      return results;
-    }
-
-    function paintCanvasStatus() {
-      if (!imageStatus) return;
-      var running = allCanvasResults().length;
-      if (running && !imageStatus.dataset.error) {
-        imageStatus.textContent = '正在生成 ' + running + ' 张图片';
-        imageStatus.dataset.state = 'active';
-      } else if (!imageStatus.dataset.error) {
-        imageStatus.textContent = '';
-        imageStatus.dataset.state = '';
-      }
-      paintComposerMode();
-    }
-
-    function updateCanvasTask(message, task) {
-      var id = global.PagesImage.taskId(task);
-      var clientId = String(task && (task.clientTaskId || task.client_task_id) || '');
-      var results = message.imageResults || [];
-      var index = results.findIndex(function (result) {
-        return (id && (result.taskId === id || result.clientTaskId === id)) ||
-          (clientId && result.clientTaskId === clientId);
-      });
-      if (index < 0) return false;
-      var status = global.PagesImage.statusOf(task) || 'running';
-      var urls = global.PagesImage.imageUrls(task);
-      var result = results[index];
-      result.taskId = id || result.taskId;
-      result.status = status;
-      if (clientId) result.clientTaskId = clientId;
-      if (urls.length) result.url = global.PagesImage.imageSrc(urls[0]);
-      if (task && task.error) result.error = global.PagesImage.errorMessage(task.error);
-      if (['failed', 'error', 'cancelled', 'canceled'].indexOf(status) >= 0) {
-        result.error = result.error || global.PagesImage.errorMessage(task && (task.error || task.message));
-      }
-      message.imageResults = results;
-      message.imageUrls = imageResultUrls(message);
-      message.image = message.imageUrls[0] || '';
-      return true;
-    }
-
-    function canvasTasksSnapshot(jwt) {
-      return Api.canvasTasks(jwt).catch(function () { return []; });
-    }
-
-    function pollCanvasTasks(jwt, ids) {
-      if (!isCurrent() || imagePollInFlight || !ids.length) return;
-      imagePollInFlight = true;
-      Api.canvasTaskStatus(jwt, ids).then(function (tasks) {
-        if (!isCurrent()) return;
-        imageStatus.dataset.error = '';
-        var values = Array.isArray(tasks) ? tasks : [];
-        var touched = false;
-        var messageIds = Object.create(null);
-        (session.nodes || []).forEach(function (node) {
-          (node.messages || []).forEach(function (message) {
-            if (!messageHasCanvasTasks(message)) return;
-            values.forEach(function (task) {
-              if (updateCanvasTask(message, task)) {
-                touched = true;
-                messageIds[message.id] = message;
-              }
-            });
-          });
-        });
-        var stillPending = allCanvasResults();
-        if (!stillPending.length) {
-          var missingCompleted = Object.keys(messageIds).some(function (id) {
-            return (messageIds[id].imageResults || []).some(function (result) {
-              return ['completed', 'complete', 'done', 'succeeded', 'success'].indexOf(String(result.status).toLowerCase()) >= 0 && !result.url;
-            });
-          });
-          if (missingCompleted) {
-            canvasTasksSnapshot(jwt).then(function (history) {
-              var historyItems = arrOf(history);
-              Object.keys(messageIds).forEach(function (id) {
-                var message = messageIds[id];
-                (message.imageResults || []).forEach(function (result) {
-                  if (result.url) return;
-                  var historical = historyItems.filter(function (task) {
-                    var taskId = global.PagesImage.taskId(task);
-                    var clientId = String(task && (task.clientTaskId || task.client_task_id) || '');
-                    return (result.taskId && taskId === result.taskId) ||
-                      (result.clientTaskId && clientId === result.clientTaskId);
-                  })[0];
-                  if (historical) updateCanvasTask(message, historical);
-                });
-                (message.imageResults || []).forEach(function (result) {
-                  if (!result.url && ['completed', 'complete', 'done', 'succeeded', 'success'].indexOf(String(result.status).toLowerCase()) >= 0) {
-                    result.status = 'failed';
-                    result.error = '任务已完成，但没有同步到图片结果';
-                  }
-                });
-                message.pending = false;
-                message.finishedAt = Date.now();
-              });
-              saveNow();
-              paint();
-              paintCanvasStatus();
-            });
-          } else {
-            Object.keys(messageIds).forEach(function (id) {
-              var message = messageIds[id];
-              message.pending = false;
-              message.finishedAt = Date.now();
-            });
-            if (touched) saveNow();
-            paint();
-            paintCanvasStatus();
-          }
-        } else {
-          if (touched) saveNow();
-          paint();
-          paintCanvasStatus();
-          if (App.isPageActive(page)) imagePollTimer = global.setTimeout(function () { pollCanvasTasks(jwt, stillPending.map(function (item) { return item.result.taskId; })); }, 2200);
-        }
-      }).catch(function (error) {
-        if (!isCurrent()) return;
-        if (error && (error.status === 401 || error.code === 'CANVAS_AUTH')) {
-          App.canvasSession(true).then(function (fresh) {
-            imagePollInFlight = false;
-            pollCanvasTasks(fresh, ids);
-          }).catch(function () { imagePollInFlight = false; });
-        } else {
-          imageStatus.textContent = '图片进度稍后重试';
-          imageStatus.dataset.state = 'error';
-          imageStatus.dataset.error = '1';
-          paintComposerMode();
-          if (App.isPageActive(page)) imagePollTimer = global.setTimeout(function () { pollCanvasTasks(jwt, ids); }, 5000);
-        }
-      }).then(function () { imagePollInFlight = false; });
-    }
-
-    function resumeCanvasTasks(jwt) {
-      if (imagePollTimer) clearTimeout(imagePollTimer);
-      var pending = allCanvasResults();
-      if (!pending.length) {
-        var changed = false;
-        (session.nodes || []).forEach(function (node) {
-          (node.messages || []).forEach(function (message) {
-            if (message && message.imageSource === 'canvas' && message.pending) {
-              message.pending = false;
-              message.finishedAt = message.finishedAt || Date.now();
-              changed = true;
-            }
-          });
-        });
-        if (changed) { saveNow(); paint(); }
-        paintCanvasStatus();
-        return;
-      }
-      pending.forEach(function (item) { item.message.pending = true; });
-      (session.nodes || []).forEach(function (node) {
-        (node.messages || []).forEach(function (message) {
-          if (message && message.imageSource === 'canvas' && message.pending &&
-              !(message.imageResults || []).some(function (result) {
-                return ['queued', 'pending', 'submitted', 'starting', 'running', 'processing', 'in_progress', 'in-progress', 'generating'].indexOf(String(result.status || '').toLowerCase()) >= 0;
-              })) {
-            message.pending = false;
-            message.finishedAt = message.finishedAt || Date.now();
-          }
-        });
-      });
-      paintCanvasStatus();
-      pollCanvasTasks(jwt, pending.map(function (item) { return item.result.taskId; }).filter(Boolean));
-    }
-
-    function runCanvasImage(promptNode, prompt, options) {
-      options = options || {};
-      if (!isCurrent() || imageSubmitting) return;
-      var settings = options.settings || imageSettings();
-      var model = options.model || imageModel || global.PagesImage.modelOf(imageConfig || {});
-      var count = Math.max(1, Math.min(4, Number(options.count || settings.count) || 1));
-      var size = options.size || settings.size || '1024x1024';
-      var quality = options.quality || settings.quality || 'auto';
-      var reference = options.reference || null;
-      var userMessage = Store.selected(promptNode);
-      var node = options.existingNode || Store.appendAssistantNode(session, promptNode, {
-        imageSource: 'canvas', imageModel: model, model: model,
-        imageSize: size, imageQuality: quality, imageCount: count,
-        imageResults: [], imageTaskIds: []
-      });
-      var message = Store.selected(node);
-      message.imageSource = 'canvas';
-      message.imageModel = model;
-      message.model = model;
-      message.imagePrompt = prompt;
-      message.imageSize = size;
-      message.imageQuality = quality;
-      message.imageCount = count;
-      message.imageResults = [];
-      message.imageTaskIds = [];
-      message.imageUrls = [];
-      message.image = '';
-      message.error = '';
-      message.detail = '';
-      message.pending = true;
-      message.createdAt = Date.now();
-      if (userMessage) {
-        userMessage.imageSource = 'canvas';
-        userMessage.imageModel = model;
-        userMessage.imageSize = size;
-        userMessage.imageQuality = quality;
-        userMessage.imageCount = count;
-      }
-      session.imageModel = model;
-      imageSubmitting = true;
-      imageStatus.dataset.error = '';
-      imageStatus.textContent = '正在提交 ' + count + ' 个图片任务…';
-      imageStatus.dataset.state = 'active';
-      saveNow();
-      paintComposerMode();
-      paint();
-      scrollToBottom(true);
-      App.canvasSession().then(function (jwt) {
-        return loadImageConfig().then(function (config) {
-          var channel = global.PagesImage.channelOf(config);
-          var jobs = [];
-          for (var i = 0; i < count; i++) jobs.push(global.PagesImage.createTask({
-            jwt: jwt, config: config, prompt: prompt, model: model, size: size,
-            quality: quality, channelId: channel && channel.id, reference: reference,
-            clientTaskId: 'pp-' + Date.now().toString(36) + '-' + i + '-' + Math.random().toString(36).slice(2, 7)
-          }));
-          return Promise.allSettled(jobs);
-        });
-      }).then(function (results) {
-        if (!isCurrent()) return;
-        results.forEach(function (result) {
-          if (result.status === 'fulfilled') {
-            var task = result.value;
-            var id = global.PagesImage.taskId(task);
-            message.imageResults.push({
-              taskId: id,
-              clientTaskId: String(task.clientTaskId || task.client_task_id || ''),
-              status: global.PagesImage.statusOf(task) || 'queued',
-              url: global.PagesImage.imageUrls(task)[0] || '',
-              error: ''
-            });
-            if (id) message.imageTaskIds.push(id);
-            updateCanvasTask(message, task);
-          } else {
-            message.imageResults.push({ status: 'failed', error: global.PagesImage.errorMessage(result.reason) });
-          }
-        });
-        imageSubmitting = false;
-        var pending = (message.imageResults || []).filter(function (result) {
-          return ['completed', 'complete', 'done', 'succeeded', 'success', 'failed', 'error', 'cancelled', 'canceled'].indexOf(String(result.status).toLowerCase()) < 0;
-        });
-        if (!pending.length) {
-          message.pending = false;
-          message.finishedAt = Date.now();
-        }
-        message.imageUrls = imageResultUrls(message);
-        message.image = message.imageUrls[0] || '';
-        imageStatus.dataset.error = '';
-        saveNow();
-        paint();
-        paintComposerMode();
-        if (pending.length) App.canvasSession().then(function (jwt) { resumeCanvasTasks(jwt); }).catch(function () {});
-        else paintCanvasStatus();
-        scrollToBottom();
-      }).catch(function (error) {
-        if (!isCurrent()) return;
-        imageSubmitting = false;
-        message.pending = false;
-        message.finishedAt = Date.now();
-        message.error = global.PagesImage.errorMessage(error);
-        imageStatus.textContent = message.error;
-        imageStatus.dataset.state = 'error';
-        imageStatus.dataset.error = '1';
-        saveNow();
-        paint();
-        paintComposerMode();
-      });
-    }
-
-    function sendImageMessage() {
-      var text = input.value.trim();
-      if (!text || imageSubmitting) return;
-      var settings = imageSettings();
-      var model = imageModel || global.PagesImage.modelOf(imageConfig || {});
-      var node = Store.appendUserNode(session, text, {
-        model: model, imageSource: 'canvas', imageModel: model,
-        imageSize: settings.size, imageQuality: settings.quality, imageCount: settings.count
-      });
-      imageReference = imageReference || null;
-      var reference = imageReference;
-      imageReference = null;
-      input.value = '';
-      session.draft = '';
-      autoGrow();
-      saveNow();
-      paintComposerMode();
-      paint();
-      scrollToBottom(true);
-      runCanvasImage(node, text, { model: model, settings: settings, reference: reference });
-    }
-
-    function rerunCanvasImage(promptNode, prompt) {
-      var userMessage = Store.selected(promptNode);
-      runCanvasImage(promptNode, prompt, {
-        model: userMessage && userMessage.imageModel || session.imageModel || imageModel,
-        size: userMessage && userMessage.imageSize,
-        quality: userMessage && userMessage.imageQuality,
-        count: userMessage && userMessage.imageCount || 1,
-        settings: { size: userMessage && userMessage.imageSize, quality: userMessage && userMessage.imageQuality, count: userMessage && userMessage.imageCount },
-        existingNode: arguments.length > 2 ? arguments[2] : null
-      });
     }
 
     function onTestUpdated() {
@@ -1231,7 +537,6 @@
     }
 
     function modelLimit() {
-      if (imageMode) return 0;
       if (modelLimits[session.model]) return modelLimits[session.model];
       if (plazaLimitSource !== global.S.plaza) {
         plazaLimitSource = global.S.plaza;
@@ -1253,7 +558,7 @@
     }
 
     function estimate() {
-      var image = imageMode || isImageModel(session.model);
+      var image = isImageModel(session.model);
       var context = image ? { messages: [], omitted: 0, total: 0 } :
         Store.contextMessages(session, null, session.settings);
       var contextTokens = context.messages.reduce(function (total, message) {
@@ -1280,15 +585,11 @@
     function paintInfo() {
       info.innerHTML = '';
       var key = activeKey();
-      var shownModel = imageMode ? (imageModel || session.imageModel || '选择图片模型') : (session.model || '未选择模型');
-      info.appendChild(h('span', { class: 'nowrap' }, shownModel));
-      if (!imageMode) {
-        info.appendChild(h('span', null, '·'));
-        info.appendChild(h('span', { class: 'nowrap' },
-          key ? ('令牌 ' + (key.name || U.maskKey(key.key))) : '未选择令牌'));
-      }
-      if (imageMode || isImageModel(session.model)) info.appendChild(h('span', { class: 'badge teal' }, '生图'));
-      if (!imageMode && session.settings.systemPrompt) info.appendChild(h('span', { class: 'badge teal' }, '系统提示词'));
+      info.appendChild(h('span', { class: 'nowrap' }, session.model || '未选择模型'));
+      info.appendChild(h('span', null, '·'));
+      info.appendChild(h('span', { class: 'nowrap' },
+        key ? ('令牌 ' + (key.name || U.maskKey(key.key))) : '未选择令牌'));
+      if (session.settings.systemPrompt) info.appendChild(h('span', { class: 'badge teal' }, '系统提示词'));
       var usage = estimate();
       if (usage.limit && !usage.image) {
         var ratio = Math.min(100, usage.total / usage.limit * 100);
@@ -1341,49 +642,6 @@
 
     function fillBubble(body, message) {
       body.innerHTML = '';
-      if (message.imageSource === 'canvas') {
-        var results = message.imageResults || [];
-        var urls = imageResultUrls(message);
-        if (results.length) {
-          var grid = h('div', { class: 'chat-image-grid' });
-          results.forEach(function (result, index) {
-            var tile;
-            if (result.url) {
-              tile = h('button', { type: 'button', class: 'chat-image-result', 'aria-label': '查看生成图片 ' + (index + 1),
-                onclick: function () {
-                  var initialIndex = (message.imageResults || []).slice(0, index + 1).filter(function (item) { return !!item.url; }).length - 1;
-                  global.PagesImage.openResult({
-                    image_urls: urls, prompt: message.imagePrompt || message.content || '', model: message.imageModel || message.model,
-                    status: message.pending ? 'running' : 'completed', created_at: message.createdAt
-                  }, initialIndex);
-                } }, h('img', { src: global.PagesImage.imageSrc(result.url), alt: '生成图片 ' + (index + 1), loading: 'lazy' }));
-            } else if (['failed', 'error', 'cancelled', 'canceled'].indexOf(String(result.status || '').toLowerCase()) >= 0) {
-              tile = h('div', { class: 'chat-image-result is-failed', role: 'status' },
-                h('span', { html: U.ic('alert', 17) }), h('small', null, result.error || '生成失败'));
-            } else {
-              tile = h('div', { class: 'chat-image-result is-pending', role: 'status' },
-                h('div', { class: 'img-loading' }), h('small', null, '正在生成'));
-            }
-            grid.appendChild(tile);
-          });
-          body.appendChild(grid);
-        } else if (message.pending) {
-          body.appendChild(h('div', { class: 'chat-image-result is-pending' },
-            h('div', { class: 'img-loading' }), h('small', null, '正在提交图片任务')));
-        }
-        if (message.error) body.appendChild(h('div', { class: 'err-box' }, message.error));
-        if (message.detail) body.appendChild(h('div', { class: 'err-detail' }, message.detail));
-        if (results.some(function (result) { return result.error; })) {
-          body.appendChild(h('div', { class: 'chat-image-errors' }, results.filter(function (result) { return result.error; })
-            .map(function (result) { return result.error; }).join(' · ')));
-        }
-        return;
-      }
-      if (message.pending && isImageModel(message.model || session.model) && !message.content) {
-        body.appendChild(h('div', { class: 'img-wrap' }, h('div', { class: 'img-loading' })));
-        body.appendChild(h('div', { class: 'tiny muted', style: { marginTop: '8px' } }, '正在生成图片…'));
-        return;
-      }
       if (message.reasoning) {
         var reasoning = h('details', { class: 'chat-reasoning' },
           h('summary', null, '思考过程'),
@@ -1399,8 +657,11 @@
         var image = h('img', { class: 'gen', alt: '生成图片', src: message.image });
         image.addEventListener('click', function (event) {
           event.stopPropagation();
-          if (message.imageSource === 'canvas') global.PagesImage.openResult({ image_urls: imageResultUrls(message), prompt: message.imagePrompt || message.content, model: message.imageModel || message.model });
-          else U.sheet({ title: '生成结果', body: h('div', null, h('img', { src: message.image, style: { width: '100%', borderRadius: '8px' } })), actions: [{ label: '关闭' }] });
+          U.sheet({
+            title: '生成结果',
+            body: h('div', null, h('img', { src: message.image, style: { width: '100%', borderRadius: '8px' } })),
+            actions: [{ label: '关闭' }]
+          });
         });
         body.appendChild(image);
       }
@@ -1418,11 +679,6 @@
       var bits = [];
       if (message.role !== 'user') {
         if (message.model) bits.push(message.model);
-        if (message.imageSource === 'canvas') {
-          bits.push(imageSizeLabel(message.imageSize));
-          if (message.imageQuality && message.imageQuality !== 'auto') bits.push(imageQualityLabel(message.imageQuality));
-          if (message.imageCount > 1) bits.push(message.imageCount + ' 张');
-        }
         bits.push(U.datetime(message.finishedAt || message.createdAt));
         var timing = timingLabel(message);
         if (timing) bits.push('耗时 ' + timing);
@@ -1520,10 +776,7 @@
     function inlineActions(node, message) {
       if (message.pending) return null;
       var items = [];
-      var imageFailed = message.imageSource === 'canvas' && (message.imageResults || []).some(function (result) {
-        return ['failed', 'error', 'cancelled', 'canceled'].indexOf(String(result.status || '').toLowerCase()) >= 0;
-      });
-      if ((message.error || imageFailed) && message.role === 'assistant') {
+      if (message.error && message.role === 'assistant') {
         items.push(h('button', {
           class: 'retry-action', type: 'button', title: '重试',
           'aria-label': '重试', onclick: function (event) {
@@ -1561,26 +814,11 @@
       msgsHost.innerHTML = '';
       if (!session.nodes.length) {
         var welcome = h('div', { class: 'chat-welcome' },
-          h('div', { class: 'chat-welcome-icon', html: U.ic(imageMode ? 'image' : 'chat', 25) }),
-          h('h2', null, imageMode ? '开始创作' : '开始新的对话'),
-          h('p', null, imageMode ? (imageModel || '正在连接图片模型…') : (session.model || '选择模型后开始')));
+          h('div', { class: 'chat-welcome-icon', html: U.ic('chat', 25) }),
+          h('h2', null, '开始新的对话'),
+          h('p', null, session.model || '选择模型后开始'));
         msgsHost.appendChild(welcome);
-        if (imageMode) {
-          msgsHost.appendChild(h('div', { class: 'suggests' }, [
-            '一张清晨海边的电影感照片，柔和自然光',
-            '极简几何构成的现代艺术海报，鲜明配色',
-            '一只戴飞行员头盔的猫咪，精致 3D 插画',
-            '未来城市雨夜街景，霓虹倒影，赛博朋克'
-          ].map(function (text) {
-            return h('button', { class: 'suggest', type: 'button', onclick: function () {
-              input.value = text;
-              saveDraft();
-              autoGrow();
-              paintInfo();
-              input.focus();
-            } }, text);
-          })));
-        } else if (!keys.length) {
+        if (!keys.length) {
           welcome.appendChild(h('div', { class: 'chat-welcome-actions' },
             h('button', {
               class: 'btn btn-primary btn-sm', type: 'button',
@@ -1632,8 +870,13 @@
         U.toast('正在生成，可先停止');
         return;
       }
-      if (imageMode) {
-        sendImageMessage();
+      if (isImageModel(session.model)) {
+        session.model = '';
+        modelChip.firstChild.textContent = '选择文本模型';
+        saveNow();
+        paintInfo();
+        U.toast('图片生成请前往生图工作台', 'err');
+        selectModel();
         return;
       }
       var text = input.value.trim();
@@ -1657,8 +900,7 @@
       saveNow();
       paint();
       scrollToBottom(true);
-      if (isImageModel(session.model)) runImage(node, text);
-      else runCompletion(node, false, null);
+      runCompletion(node, false, null);
     }
 
     function editablePrompt(node) {
@@ -1697,9 +939,7 @@
               if (!session.title || session.title === '新对话') session.title = Store.titleOf(session);
               saveNow();
               paint();
-              if (replacement.imageSource === 'canvas') rerunCanvasImage(node, value);
-              else if (isImageModel(session.model)) runImage(node, value);
-              else runCompletion(node, false, null);
+              runCompletion(node, false, null);
               return true;
             }
           }
@@ -1762,10 +1002,9 @@
 
     function setBusy(on) {
       streaming = on;
-      send.innerHTML = on ? U.ic('close', 18) : imageMode ? U.ic('sparkle', 18) : U.ic('send', 18);
-      send.setAttribute('aria-label', on ? '停止生成' : imageMode ? '生成图片' : '发送消息');
-      send.title = on ? '停止生成' : imageMode ? '生成图片' : '发送消息';
-      send.classList.toggle('is-image', imageMode);
+      send.innerHTML = on ? U.ic('close', 18) : U.ic('send', 18);
+      send.setAttribute('aria-label', on ? '停止生成' : '发送消息');
+      send.title = on ? '停止生成' : '发送消息';
       send.style.background = on ? 'var(--danger)' : '';
     }
 
@@ -1839,8 +1078,10 @@
         completed = true;
         message.pending = false;
         message.error = prettyErr(error);
+        var detailText = String(error || '');
+        if (/<svg\b|<html\b|data:image\/svg/i.test(detailText)) detailText = message.error;
         message.detail = (detail ? detail + '\n' : '') +
-          (status ? 'HTTP ' + status + '\n' : '') + String(error || '').slice(0, 700);
+          (status ? 'HTTP ' + status + '\n' : '') + detailText.slice(0, 700);
         message.finishedAt = Date.now();
         currentRun = null;
         currentController = null;
@@ -1890,9 +1131,7 @@
           if (reasoning) message.reasoning = reasoning;
           message.usage = mergeUsage(message.usage, extractUsage(data));
           if (!text) {
-            var image = extractImage(data);
-            if (image) message.image = image;
-            else throw new Error('接口未返回文本：' + JSON.stringify(data).slice(0, 200));
+            throw new Error('接口未返回文本：' + JSON.stringify(data).slice(0, 200));
           }
           message.error = '';
           finish();
@@ -1940,71 +1179,6 @@
       }
     }
 
-    function runImage(promptNode, prompt) {
-      var key = activeKey();
-      if (!key) {
-        U.toast('请先创建并选择令牌', 'err');
-        return;
-      }
-      var node = Store.appendAssistantNode(session, promptNode, { model: session.model });
-      var message = Store.selected(node);
-      var run = { id: Store.uid('run'), seq: ++runSeq };
-      currentRun = run;
-      message.pending = true;
-      message.runId = run.id;
-      message.createdAt = Date.now();
-      saveNow();
-      setBusy(true);
-      paint();
-      scrollToBottom(true);
-
-      function current() {
-        return isCurrent() && currentRun === run && run.seq === runSeq;
-      }
-      function end() {
-        if (!current()) return;
-        message.pending = false;
-        message.finishedAt = Date.now();
-        currentRun = null;
-        currentController = null;
-        setBusy(false);
-        saveNow();
-        paint();
-        scrollToBottom();
-      }
-      function failed(error, detail) {
-        if (!current()) return;
-        message.error = prettyErr(error);
-        message.detail = String(detail || error || '').slice(0, 700);
-        end();
-        U.toast('图片生成失败', 'err');
-      }
-      function request(payload) {
-        return Api.generateImage(key.key, payload).then(function (data) {
-          if (!current()) return;
-          var image = extractImage(data);
-          if (!image) {
-            var text = extractText(data);
-            throw new Error(text || ('接口未返回图片：' + JSON.stringify(data).slice(0, 220)));
-          }
-          message.image = image;
-          message.usage = mergeUsage(message.usage, extractUsage(data));
-          var first = Array.isArray(data.data) ? (data.data[0] || {}) : {};
-          if (first.revised_prompt) message.revision = String(first.revised_prompt);
-          end();
-        });
-      }
-      request({ model: session.model, prompt: prompt, n: 1, size: '1024x1024' })
-        .catch(function (error) {
-          if (!current()) return;
-          if (/size|resolution|invalid|unsupported|unknown/i.test(String(error.message || ''))) {
-            return request({ model: session.model, prompt: prompt })
-              .catch(function (second) { failed(second.message || error.message, '模型：' + session.model); });
-          }
-          failed(error.message || '请求失败', '模型：' + session.model);
-        });
-    }
-
     function regenerateNode(node, forceNonStream) {
       if (streaming || !node) return;
       var index = session.nodes.indexOf(node);
@@ -2012,7 +1186,6 @@
       var promptNode = null;
       var prompt = '';
       var selectedMessage = Store.selected(node);
-      var canvasImage = !!(selectedMessage && selectedMessage.imageSource === 'canvas');
       if (selectedMessage && selectedMessage.role === 'user') {
         promptNode = node;
         prompt = selectedMessage.content;
@@ -2028,9 +1201,7 @@
         session.nodes = session.nodes.slice(0, index + 1);
         saveNow();
         paint();
-        if (canvasImage || (selectedMessage && selectedMessage.imageSource === 'canvas')) rerunCanvasImage(promptNode, prompt);
-        else if (isImageModel(session.model)) runImage(promptNode, prompt);
-        else runCompletion(promptNode, !!forceNonStream, null);
+        runCompletion(promptNode, !!forceNonStream, null);
         return;
       }
       if (!selectedMessage || selectedMessage.role !== 'assistant') {
@@ -2039,19 +1210,13 @@
       }
       var newMessage = Store.normalizeMessage({
         role: 'assistant', content: '', pending: true,
-        model: selectedMessage.imageModel || session.model,
-        imageSource: selectedMessage.imageSource || '', imageModel: selectedMessage.imageModel || '',
-        imagePrompt: prompt, imageSize: selectedMessage.imageSize || '',
-        imageQuality: selectedMessage.imageQuality || '', imageCount: selectedMessage.imageCount || 0,
-        createdAt: Date.now()
+        model: session.model, createdAt: Date.now()
       }, 'assistant');
       Store.addCandidate(node, newMessage);
       session.nodes = session.nodes.slice(0, index + 1);
       saveNow();
       paint();
-      if (canvasImage) rerunCanvasImage(promptNode, editablePrompt(promptNode), node);
-      else if (isImageModel(session.model)) runImage(promptNode, editablePrompt(promptNode));
-      else runCompletion(promptNode, !!forceNonStream, node);
+      runCompletion(promptNode, !!forceNonStream, node);
     }
 
     send.addEventListener('click', function () {
@@ -2095,7 +1260,7 @@
         var keyword = search.value.trim().toLowerCase();
         host.innerHTML = '';
         var list = modelList.filter(function (name) {
-          return !keyword || name.toLowerCase().indexOf(keyword) >= 0;
+          return !isImageModel(name) && (!keyword || name.toLowerCase().indexOf(keyword) >= 0);
         }).slice(0, 300);
         if (!list.length) host.appendChild(emptyState('没有匹配的模型', '', 'grid'));
         list.forEach(function (name) {
@@ -2110,8 +1275,7 @@
               paintInfo();
             }
           }, h('span', { class: 'li-icon', html: U.ic('sparkle', 16) }),
-            h('div', { class: 'li-body' }, h('div', { class: 'li-title' }, name)),
-            isImageModel(name) ? h('span', { class: 'badge teal' }, '生图') : null));
+            h('div', { class: 'li-body' }, h('div', { class: 'li-title' }, name))));
         });
       }
       search.addEventListener('input', paintList);
@@ -2148,11 +1312,11 @@
 
     function applyModelList(list) {
       if (!isCurrent()) return;
-      modelList = list.filter(Boolean);
-      if (!session.model && modelList.length) {
-        session.model = modelList[0];
+      modelList = list.filter(function (name) { return !!name && !isImageModel(name); });
+      if (!session.model || isImageModel(session.model)) {
+        session.model = modelList[0] || '';
         global.S.chatModel = session.model;
-        modelChip.firstChild.textContent = session.model;
+        modelChip.firstChild.textContent = session.model || '选择文本模型';
         saveNow();
       }
       paintInfo();
@@ -2171,7 +1335,7 @@
         if (!isCurrent() || run !== modelsRun) return;
         var names = [];
         C.plazaModels(global.S.plaza).forEach(function (model) {
-          if (names.indexOf(model.name) < 0) names.push(model.name);
+          if (!isImageModel(model.name, model.mode) && names.indexOf(model.name) < 0) names.push(model.name);
         });
         applyModelList(names);
         if (callback) callback();
@@ -2184,7 +1348,9 @@
         if (!isCurrent() || run !== modelsRun) return;
         var items = Array.isArray(data) ? data : (data && (data.data || data.models)) || [];
         var names = items.map(function (item) {
-          return typeof item === 'string' ? item : item.id || item.name;
+          if (typeof item === 'string') return item;
+          var name = item && (item.id || item.name);
+          return name && !isImageModel(name, item.mode || item.billing_mode) ? name : '';
         }).filter(Boolean);
         modelLimits = {};
         items.forEach(function (item) {
@@ -2483,7 +1649,7 @@
       U.sheet({ title: '历史对话', body: host });
     }
 
-    modelChip.addEventListener('click', function () { if (imageMode) selectImageModel(); else selectModel(); });
+    modelChip.addEventListener('click', selectModel);
     keyChip.addEventListener('click', selectKey);
     tokenButton.addEventListener('click', openEstimate);
     settingBtn.addEventListener('click', openSettings);
@@ -2566,15 +1732,7 @@
     }
     function onActivate() {
       if (!isCurrent()) return;
-      if (global.S.chatImageMode) {
-        global.S.chatImageMode = false;
-        setImageMode(true);
-      }
       onTestUpdated();
-      if (imageMode || allCanvasResults().length) {
-        if (imageConfig) App.canvasSession().then(function (jwt) { resumeCanvasTasks(jwt); }).catch(function () {});
-        else loadImageConfig().catch(function () {});
-      }
       if (global.S.useSelectedChatModel && global.S.chatModel) {
         session.model = global.S.chatModel;
         global.S.useSelectedChatModel = false;
@@ -2589,10 +1747,6 @@
     }
     function onDeactivate() {
       if (testOverlay) testOverlay.close();
-      if (imagePollTimer) {
-        clearTimeout(imagePollTimer);
-        imagePollTimer = 0;
-      }
       if (input === document.activeElement) input.blur();
     }
 
@@ -2610,9 +1764,6 @@
     modelChip.firstChild.textContent = session.model || '选择模型';
     autoGrow();
     paint();
-    paintComposerMode();
-    syncComposerSpace();
-    if (imageMode) loadImageConfig().catch(function () {});
     Api.keys(1, 100).then(function (data) {
       updateKeys(arrOf(data));
     }).catch(function () {

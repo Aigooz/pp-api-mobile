@@ -210,7 +210,7 @@
       { icon: 'card', label: '充值', path: '#/purchase' },
       { icon: 'gift', label: '兑换', path: '#/redeem' },
       { icon: 'bell', label: '公告', path: '#/announcements' },
-      { icon: 'sparkle', label: 'AI 生图', path: '#/image' }
+      { icon: 'sparkle', label: '生图工作台', path: '#/image' }
     ].map(function (item) {
       return h('button', { class: 'quick', onclick: function () { App.go(item.path); } },
         h('i', { html: U.ic(item.icon, 18) }), h('span', { class: 'quick-label' }, item.label));

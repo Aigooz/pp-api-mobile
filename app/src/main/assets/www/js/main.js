@@ -23,7 +23,7 @@
   var publicGeneration = 0;
   var pageCache = Object.create(null), activePage = null, preloadGeneration = 0;
   var refreshInFlight = null;
-  var cachedRoutes = { '/home': true, '/plaza': true, '/rankings': true, '/channel-status': true, '/chat': true, '/keys': true, '/me': true };
+  var cachedRoutes = { '/home': true, '/plaza': true, '/rankings': true, '/channel-status': true, '/image': true, '/chat': true, '/keys': true, '/me': true };
   var AUTH_ROUTES = ['/home', '/dashboard', '/image', '/chat', '/keys', '/usage', '/me', '/accounts', '/profile',
     '/redeem', '/purchase', '/orders', '/subscriptions', '/affiliate'];
   var routeHistory = [], routeHistoryIndex = -1, restoringAppHistory = false;
@@ -51,6 +51,7 @@
     '/plaza': { title: '模型广场', tab: 'plaza', render: function () { return C.renderPlaza(); } },
     '/rankings': { title: '平台数据', tab: 'plaza', render: function () { return global.PagesRankings.render(); } },
     '/channel-status': { title: '渠道状态', tab: 'plaza', render: function () { return global.PagesChannel.render(); } },
+    '/image': { title: '生图工作台', tab: 'plaza', render: function () { return global.PagesImage.render(); } },
     '/chat': { title: '对话', tab: 'chat', render: function () { return global.PagesChat.renderChat(); }, full: true },
     '/keys': { title: '我的令牌', tab: 'keys', render: function () { return global.PagesUser.renderKeys(); } },
     '/usage': { title: '用量明细', tab: 'me', render: function () { return global.PagesUser.renderUsage(); } },
@@ -375,7 +376,7 @@
 
   function preloadPages() {
     var generation = ++preloadGeneration;
-    var paths = Api.AUTH.isLogged() ? ['/plaza', '/rankings', '/keys', '/chat', '/me', '/home', '/channel-status'] : ['/plaza', '/rankings', '/channel-status'];
+    var paths = Api.AUTH.isLogged() ? ['/plaza', '/rankings', '/keys', '/chat', '/image', '/me', '/home', '/channel-status'] : ['/plaza', '/rankings', '/image', '/channel-status'];
     function scheduleNext(callback) {
       if (global.requestIdleCallback) global.requestIdleCallback(callback, { timeout: 900 });
       else setTimeout(callback, 160);
@@ -393,12 +394,6 @@
   function renderRoute(force) {
     force = force === true;
     var r = parseHash();
-    if (r.path === '/image') {
-      S.chatImageMode = true;
-      r.path = '/chat';
-      r.param = '';
-      try { history.replaceState(history.state, '', location.pathname + location.search + '#/chat'); } catch (e) {}
-    }
     var def = ROUTES[r.path];
     if (!def) { def = ROUTES['/home']; r.path = '/home'; }
     var routeKey = r.path + (r.path === '/announcements' && r.param ? '/' + r.param : '');
@@ -443,7 +438,7 @@
     }
     if (force && pageCache[r.path]) disposePage(pageCache[r.path]);
 
-    if ((currentPath === '/chat' || currentPath === '/image') && r.path !== '/chat' && r.path !== '/image') {
+    if (currentPath === '/chat' && r.path !== '/chat') {
       document.body.classList.remove('chat-mode');
     }
     currentPath = r.path;
@@ -483,10 +478,6 @@
     go: function (path, replace) {
       if (!path) path = '#/home';
       if (path.charAt(0) !== '#') path = '#' + path;
-      if (path === '#/image') {
-        S.chatImageMode = true;
-        path = '#/chat';
-      }
       if (replace) {
         location.replace(path);
         renderRoute(true);

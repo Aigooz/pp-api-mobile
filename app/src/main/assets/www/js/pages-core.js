@@ -339,6 +339,7 @@
 
   function showModelDetail(m) {
     var pl = platformKey(m.platform);
+    var imageModel = m.mode === 'image' || /(gpt-image|dall-?e|flux|seedream|imagen|wanx|qwen-image|nano-banana|midjourney|ideogram|recraft)/i.test(String(m.name || ''));
     var body = h('div', null,
       h('div', { class: 'row', style: { marginBottom: '12px' } },
         h('div', { class: 'model-avatar ' + pl.k, style: { width: '44px', height: '44px', fontSize: '14px' } }, (m.name || '?').slice(0, 2)),
@@ -358,12 +359,16 @@
         h('button', {
           class: 'btn btn-primary btn-block',
           onclick: function () {
+            U.closeOverlay();
+            if (imageModel) {
+              App.go('#/image');
+              return;
+            }
             global.S.chatModel = m.name;
             global.S.useSelectedChatModel = true;
-            U.closeOverlay();
             App.go('#/chat');
           }
-        }, '用它对话'))
+        }, imageModel ? '前往生图工作台' : '用它对话'))
     );
     U.sheet({ title: '模型详情', body: body, actions: [{ label: '关闭', onClick: function () {} }] });
   }
@@ -431,6 +436,8 @@
     return h('div', { class: 'model-tabs', role: 'group', 'aria-label': '模型页面' },
       h('button', { class: active === 'plaza' ? 'active' : '', 'aria-current': active === 'plaza' ? 'page' : null,
         onclick: function () { App.go('#/plaza'); } }, '模型广场'),
+      h('button', { class: active === 'image' ? 'active' : '', 'aria-current': active === 'image' ? 'page' : null,
+        onclick: function () { App.go('#/image'); } }, '生图'),
       h('button', { class: active === 'rankings' ? 'active' : '', 'aria-current': active === 'rankings' ? 'page' : null,
         onclick: function () { App.go('#/rankings'); } }, '平台数据'),
       h('button', { class: active === 'status' ? 'active' : '', 'aria-current': active === 'status' ? 'page' : null,

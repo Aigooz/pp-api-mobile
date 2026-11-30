@@ -14,6 +14,12 @@
     { key: 'landscape', label: '4:3', size: '1365x1024' },
     { key: 'landscapeWide', label: '16:9', size: '1820x1024' }
   ];
+  var QUALITIES = [
+    { key: 'auto', label: '自动' },
+    { key: 'low', label: '低' },
+    { key: 'medium', label: '中' },
+    { key: 'high', label: '高' }
+  ];
   var FALLBACK_MODEL = 'gpt-image-2.6';
   var TERMINAL = ['completed', 'complete', 'done', 'succeeded', 'success'];
   var FAILED = ['failed', 'error', 'cancelled', 'canceled'];
@@ -437,8 +443,11 @@
 
     var model = FALLBACK_MODEL;
     var configData = null;
-    var size = SIZES[0];
-    var count = 1;
+    var settingsKey = 'image_settings:' + (global.Api.AUTH.currentId() || 'guest');
+    var savedSettings = U.store.get(settingsKey, {});
+    var size = SIZES.filter(function (item) { return item.key === savedSettings.size; })[0] || SIZES[0];
+    var count = Math.max(1, Math.min(4, Math.floor(Number(savedSettings.count) || 1)));
+    var quality = QUALITIES.filter(function (item) { return item.key === savedSettings.quality; })[0] || QUALITIES[0];
     var reference = null;
     var state = {
       auth: global.Api.AUTH.isLogged() ? 'loading' : 'guest',
@@ -451,6 +460,9 @@
       promptsState: 'loading',
       error: ''
     };
+    function saveSettings() {
+      U.store.set(settingsKey, { size: size.key, count: count, quality: quality.key });
+    }
     var pollTimer = 0;
     var pollInFlight = false;
     var disposed = false;
@@ -513,7 +525,7 @@
     var settingsButton = h('button', {
       type: 'button', class: 'image-setting', 'aria-label': '生成设置',
       onclick: function () { openSettings(); }
-    }, h('span', { class: 'image-setting-label' }, '比例'), h('b', null, size.label),
+    }, h('span', { class: 'image-setting-label' }, '比例 · 质量'), h('b', null, size.label + ' · ' + quality.label),
       h('span', { html: U.ic('down', 14) }));
     var countButton = h('button', {
       type: 'button', class: 'image-setting', 'aria-label': '生成数量',
@@ -542,23 +554,46 @@
 
     function openSettings() {
       var grid = h('div', { class: 'image-size-grid' });
+      function paintChoices() {
+        Array.prototype.forEach.call(grid.children, function (button) {
+          var active = button.getAttribute('data-size') === size.key;
+          button.classList.toggle('active', active);
+          button.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        Array.prototype.forEach.call(qualityGrid.children, function (button) {
+          var active = button.getAttribute('data-quality') === quality.key;
+          button.classList.toggle('active', active);
+          button.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+      }
       SIZES.forEach(function (item) {
         grid.appendChild(h('button', {
+          'data-size': item.key,
           type: 'button', class: 'image-size-choice' + (size.key === item.key ? ' active' : ''),
           'aria-pressed': size.key === item.key ? 'true' : 'false', onclick: function () {
             size = item;
-            U.closeOverlay();
-            paint();
-            updateComposer();
+            paintChoices();
           }
         }, h('span', { class: 'image-size-shape image-size-' + item.key }), h('b', null, item.label), h('small', null, item.size)));
       });
+      var qualityGrid = h('div', { class: 'image-quality-grid' });
+      QUALITIES.forEach(function (item) {
+        qualityGrid.appendChild(h('button', {
+          type: 'button', class: 'image-quality-choice' + (quality.key === item.key ? ' active' : ''),
+          'data-quality': item.key, 'aria-pressed': quality.key === item.key ? 'true' : 'false', onclick: function () {
+            quality = item;
+            saveSettings();
+            paintChoices();
+          }
+        }, item.label));
+      });
       U.sheet({ title: '生成设置', body: h('div', { class: 'image-settings-sheet' },
         h('div', { class: 'image-sheet-label' }, '画面比例'), grid,
+        h('div', { class: 'image-sheet-label' }, '生成质量'), qualityGrid,
         h('div', { class: 'image-model-readout' },
           h('span', null, '当前模型'), h('strong', null, model),
           h('small', null, channelOf(configData) && channelOf(configData).name || '平台默认渠道'))
-      ) });
+      ), actions: [{ label: '完成', onClick: function () { saveSettings(); paint(); updateComposer(); } }] });
     }
 
     function openCount() {
@@ -567,7 +602,7 @@
         choices.appendChild(h('button', {
           type: 'button', class: 'image-count-choice' + (count === value ? ' active' : ''),
           'aria-label': '生成 ' + value + ' 张', 'aria-pressed': count === value ? 'true' : 'false',
-          onclick: function () { count = value; U.closeOverlay(); paint(); updateComposer(); }
+          onclick: function () { count = value; saveSettings(); U.closeOverlay(); paint(); updateComposer(); }
         }, h('b', null, String(value)), h('span', null, value === 1 ? '张' : '张图片')));
       })(n);
       U.sheet({ title: '生成数量', body: h('div', null, choices,
@@ -919,6 +954,7 @@
         prompt: prompt, channelId: channel && channel.id || '',
         request: { model: model, prompt: prompt, n: 1, size: selectedSize }
       };
+      if (quality.key !== 'auto') payload.request.quality = quality.key;
       if (reference) {
         payload.endpoint = '/images/edits';
         return global.Api.canvasEdit(jwt, payload, reference).then(function (task) {
@@ -968,7 +1004,7 @@
       settingsHost.innerHTML = '';
       settingsHost.append(modelLabel, settingsButton, countButton);
       modelLabel.textContent = model;
-      settingsButton.querySelector('b').textContent = size.label;
+      settingsButton.querySelector('b').textContent = size.label + ' · ' + quality.label;
       countButton.querySelector('b').textContent = String(count);
       authHost.innerHTML = '';
       if (!global.Api.AUTH.isLogged()) {
@@ -1035,13 +1071,6 @@
     page.appendChild(composer);
     page.appendChild(authHost);
     page.appendChild(submitError);
-    page.appendChild(h('div', { class: 'image-quick-row' },
-      h('button', { type: 'button', class: 'image-quick', onclick: chooseReference },
-        h('span', { html: U.ic('image', 16) }), '参考图编辑'),
-      h('button', { type: 'button', class: 'image-quick', onclick: function () { openSettings(); } },
-        h('span', { class: 'image-quick-ratio' }, size.label), '画面比例'),
-      h('button', { type: 'button', class: 'image-quick', onclick: function () { openCount(); } },
-        h('span', null, String(count) + '×'), '生成数量')));
     page.appendChild(h('div', { class: 'image-status-line' }, statusHost,
       h('button', { type: 'button', class: 'image-refresh', 'aria-label': '刷新生图记录',
         onclick: function () { syncTaskHistory().catch(function () {}); } },

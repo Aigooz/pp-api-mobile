@@ -29,7 +29,7 @@
   }
   function messageText(message) {
     if (!message) return '';
-    return textOfContent(message.content) || message.imagePrompt || message.image || '';
+    return textOfContent(message.content) || message.image || '';
   }
   function messageRole(message) {
     if (message && (message.role === 'user' || message.role === 'assistant' || message.role === 'system')) return message.role;
@@ -59,17 +59,6 @@
       maxTokens: old.maxTokens === null || old.maxTokens === undefined || old.maxTokens === ''
         ? null : Math.max(1, Math.floor(Number(old.maxTokens))),
       maxContext: maxContext > 0 ? Math.max(2, Math.floor(maxContext)) : 40
-    };
-  }
-
-  function normalizeImageSettings(raw) {
-    var old = raw || {};
-    var sizes = ['1024x1024', '1024x1365', '1024x1820', '1365x1024', '1820x1024'];
-    var qualities = ['auto', 'low', 'medium', 'high'];
-    return {
-      size: sizes.indexOf(String(old.size || '')) >= 0 ? String(old.size) : '1024x1024',
-      quality: qualities.indexOf(String(old.quality || '')) >= 0 ? String(old.quality) : 'auto',
-      count: Math.max(1, Math.min(4, Math.floor(Number(old.count) || 1)))
     };
   }
 
@@ -171,10 +160,7 @@
       title: String(session.title || '新对话'),
       nodes: nodes,
       model: String(session.model || model || ''),
-      imageModel: String(session.imageModel || ''),
       keyId: session.keyId || keyId || 0,
-      composerMode: session.composerMode === 'image' ? 'image' : 'chat',
-      imageSettings: normalizeImageSettings(session.imageSettings),
       pinned: !!session.pinned,
       favorite: !!session.favorite,
       draft: String(session.draft || ''),
@@ -219,10 +205,7 @@
           title: session.title,
           nodes: session.nodes,
           model: session.model,
-          imageModel: session.imageModel,
           keyId: session.keyId,
-          composerMode: session.composerMode === 'image' ? 'image' : 'chat',
-          imageSettings: normalizeImageSettings(session.imageSettings),
           pinned: !!session.pinned,
           favorite: !!session.favorite,
           draft: String(session.draft || ''),

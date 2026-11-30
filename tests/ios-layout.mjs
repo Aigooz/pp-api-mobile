@@ -166,7 +166,7 @@ try {
     for (const theme of themes) {
       await page.evaluate(theme => AppTheme.set(theme, true), theme);
       const id = `${size.width}x${size.height}-${theme}`;
-      for (const route of ['home', 'plaza', 'rankings', 'channel-status', 'keys', 'usage', 'purchase', 'subscriptions', 'orders', 'me', 'accounts', 'profile', 'redeem', 'affiliate', 'announcements', 'announcements/7', 'updates', 'about']) {
+      for (const route of ['home', 'plaza', 'rankings', 'channel-status', 'image', 'keys', 'usage', 'purchase', 'subscriptions', 'orders', 'me', 'accounts', 'profile', 'redeem', 'affiliate', 'announcements', 'announcements/7', 'updates', 'about']) {
         await page.evaluate(route => { U.closeOverlay(); App.go('#/' + route); }, route);
         await page.waitForFunction(route => location.hash === '#/' + route, route);
         await page.waitForTimeout(250);
@@ -224,17 +224,23 @@ try {
       }
       await page.evaluate(() => { App.go('#/chat'); });
       await page.locator('.chat-toolbar').waitFor();
+      assert.equal(await page.locator('.chat-mode-choice, .chat-image-tool').count(), 0, 'chat is text-only');
       await inspect(page, `${id}-chat`);
-      await activate(page.locator('.chat-mode-choice[data-mode="image"]'));
-      await page.locator('.chat-image-count-button').waitFor();
-      await inspect(page, `${id}-chat-image`);
-      await activate(page.locator('.chat-image-settings-button'));
-      await inspect(page, `${id}-chat-image-settings`);
+      await page.evaluate(() => { App.go('#/image'); });
+      await page.locator('.image-page').waitFor();
+      assert.equal(await page.locator('.composer').count(), 0, 'image workbench does not reuse the chat composer');
+      assert.equal(await page.locator('.image-prompt').count(), 1, 'image workbench owns its prompt');
+      await inspect(page, `${id}-image-workbench`);
+      await activate(page.locator('.image-setting[aria-label="生成设置"]'));
+      await page.locator('.image-size-choice').first().waitFor();
+      await page.locator('.image-quality-choice').first().waitFor();
+      await inspect(page, `${id}-image-settings`);
       await page.evaluate(() => U.closeOverlay());
-      await activate(page.locator('.chat-image-count-button'));
-      await inspect(page, `${id}-chat-image-count`);
+      await activate(page.locator('.image-setting[aria-label="生成数量"]'));
+      await inspect(page, `${id}-image-count`);
       await page.evaluate(() => U.closeOverlay());
-      await activate(page.locator('.chat-mode-choice[data-mode="chat"]'));
+      await page.evaluate(() => { App.go('#/chat'); });
+      await page.locator('.chat-toolbar').waitFor();
       await inspect(page, `${id}-chat`);
       const keyboardHeight = Math.min(300, Math.round(size.height * .48));
       await page.locator('.composer textarea').focus();

@@ -6,19 +6,21 @@ const server = createPreviewServer();
 await listenPreview(server);
 const base = `http://127.0.0.1:${server.address().port}`;
 const resolvedMockImage = ['da', 'ta:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XK0WAAAAAElFTkSuQmCC'].join('');
-const mockImage = 'data:image/png;base64,' + 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XK0WAAAAAElFTkSuQmCC';
 const browser = await chromium.launch({ headless: true });
 const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
 await context.addInitScript(() => {
   localStorage.setItem('pp_api_token', JSON.stringify('fake-access'));
   localStorage.setItem('pp_api_user', JSON.stringify({ id: 1, email: 'image@example.test', balance: 10 }));
+  localStorage.setItem('pp_api_chat_store_v2:' + encodeURIComponent('email:image@example.test'), JSON.stringify({
+    activeId: 'saved-chat', sessions: [{ id: 'saved-chat', title: '保存的文本对话', model: 'text-model', keyId: 1, draft: '对话草稿保持独立',
+      messages: [{ role: 'user', content: '之前的问题' }, { role: 'assistant', content: '<svg viewBox="0 0 24 24"><path d="M0 0"/></svg>' }] }]
+  }));
   window.Native = {
-    device: () => JSON.stringify({ platform: 'test', app: '1.41.0' }),
+    device: () => JSON.stringify({ platform: 'test', app: '1.41.3' }),
     secureMode: () => 'sync',
     secureGet: () => sessionStorage.getItem('image-vault') || '',
     secureSet: value => { sessionStorage.setItem('image-vault', value); return true; },
-    copy() {}, statusBar() {}, vibrate() {}, keepAwake() {},
-    updateCheck() {}, updateProgress: () => '{}',
+    copy() {}, statusBar() {}, vibrate() {}, keepAwake() {}, updateCheck() {}, updateProgress: () => '{}',
     saveImage: (url, name, id, headers) => {
       window.__savedImage = { url, name, headers };
       window.__nativeImageSaveResult(id, { ok: true });
@@ -26,7 +28,7 @@ await context.addInitScript(() => {
     shareImage: (url, name, id, headers) => {
       window.__sharedImage = { url, name, headers };
       window.__nativeImageShareResult(id, { ok: true });
-    },
+    }
   };
 });
 const page = await context.newPage();
@@ -49,15 +51,22 @@ await page.route('**/__proxy/**', async route => {
   const path = match[2];
   if (match[1] === 'site') {
     if (path === '/api/v1/settings/public') return route.fulfill(envelope({ site_name: 'Pp API' }));
-    if (path === '/api/v1/model-plaza') return route.fulfill(envelope({ groups: [] }));
+    if (path === '/api/v1/model-plaza') return route.fulfill(envelope({ groups: [{ id: 8, name: '图像组', models: [
+      { name: 'studio-alias', pricing: { billing_mode: 'image' } }
+    ] }] }));
     if (path === '/api/v1/auth/me') return route.fulfill(envelope({ id: 1, email: 'image@example.test', balance: 10 }));
-    if (path === '/api/v1/keys') return route.fulfill(envelope({ items: [] }));
+    if (path === '/api/v1/keys') return route.fulfill(envelope({ items: [{ id: 1, name: 'Image test key', key: 'sk-image-test', status: 'active' }] }));
     if (path === '/api/v1/groups/available') return route.fulfill(envelope([]));
     if (path === '/api/v1/user/platform-quotas') return route.fulfill(envelope({ platform_quotas: [] }));
     if (path === '/api/v1/subscriptions/active' || path === '/api/v1/announcements') return route.fulfill(envelope([]));
     return route.fulfill(envelope({}));
   }
-  if (match[1] === 'model') return route.fulfill(raw({ data: [] }));
+  if (match[1] === 'model') {
+    if (path === '/v1/models') return route.fulfill(raw({ data: [
+      { id: 'text-model', mode: 'token' }, { id: 'gpt-image-2.6' }, { id: 'studio-alias', mode: 'image' }
+    ] }));
+    return route.fulfill(raw({ data: [] }));
+  }
 
   if (path === '/api/settings') {
     return route.fulfill(envelope({
@@ -86,7 +95,7 @@ await page.route('**/__proxy/**', async route => {
       if (!task) return { id, status: 'failed', error: 'missing task' };
       if (completeOnPoll) {
         task.status = 'completed';
-        task.image_url = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XK0WAAAAAElFTkSuQmCC';
+        task.image_url = resolvedMockImage;
       }
       return { ...task, image_url: completeOnPoll ? resolvedMockImage : task.image_url };
     })));
@@ -101,7 +110,7 @@ await page.route('**/__proxy/**', async route => {
       if (contentType.startsWith('multipart/form-data')) {
         const text = body.toString('utf8');
         assert.match(text, /name="_canvas_endpoint"\r\n\r\n\/images\/edits/);
-        assert.match(text, /name="model"\r\n\r\ngpt-image-2.6/);
+        assert.match(text, /name="model"\r\n\r\ngpt-image-2\.6/);
         assert.match(text, /name="n"\r\n\r\n1/);
         assert.match(text, /name="size"\r\n\r\n1820x1024/);
         assert.match(text, /name="quality"\r\n\r\nhigh/);
@@ -128,7 +137,7 @@ await page.route('**/__proxy/**', async route => {
       assert.equal(payload.request.quality, 'high');
       assert.equal(payload.nodeId, '');
       assert.ok(payload.clientTaskId.startsWith('pp-'));
-      requests.push({ path, headers: request.headers(), payload });
+      requests[requests.length - 1].payload = payload;
       const task = {
         id: 'server-' + (++taskSequence), clientTaskId: payload.clientTaskId,
         status: 'queued', prompt: payload.request.prompt, model: payload.request.model,
@@ -147,29 +156,43 @@ await page.route('**/__proxy/**', async route => {
 
 try {
   await page.goto(base + '/#/image');
-  await page.locator('.chat-composer').waitFor();
-  await page.getByRole('button', { name: '生图', exact: true }).click();
-  await page.locator('.chat-image-count-button').waitFor();
+  await page.locator('.image-page').waitFor();
+  await page.locator('.image-prompt').waitFor();
+  assert.equal(await page.locator('.image-page .model-tabs button').count(), 4);
+  await page.getByRole('button', { name: '生图', exact: true }).waitFor();
+  assert.equal(await page.locator('.composer').count(), 0, 'image workbench must not mount the chat composer');
+  assert.equal(await page.locator('.chat-toolbar').count(), 0);
   assert.equal(await page.locator('iframe').count(), 0);
-  assert.equal(await page.evaluate(() => location.hostname), '127.0.0.1');
-  assert.equal(await page.evaluate(() => location.hash), '#/chat');
-  assert.equal(await page.locator('.image-page').count(), 0);
+  assert.equal(await page.evaluate(() => location.hash), '#/image');
+  assert.equal(await page.locator('.image-quick-row').count(), 0, 'settings are not repeated in a shortcut row');
+  assert.equal(await page.locator('.image-setting').count(), 2, 'workbench owns ratio/quality and count controls');
+  await page.waitForFunction(() => document.querySelector('.image-page')?.innerText.includes('gpt-image-2.6'));
+  if (process.env.PP_TEST_SCREENSHOTS) {
+    const { mkdir } = await import('node:fs/promises');
+    await mkdir(process.env.PP_TEST_SCREENSHOTS, { recursive: true });
+    await page.screenshot({ path: process.env.PP_TEST_SCREENSHOTS + '/image-workbench-mobile.png', fullPage: true });
+  }
 
-  await page.locator('.chat-image-settings-button').click();
-  await page.locator('.chat-image-choice').last().click();
-  await page.locator('.chat-image-quality-choice').last().click();
-  await page.evaluate(() => U.closeOverlay());
-
-  await page.locator('.chat-image-count-button').click();
-  await page.locator('.chat-image-count-choice').nth(1).click();
-  await page.locator('.composer textarea').fill('雨夜霓虹下的未来城市');
-  await page.locator('.send-btn').click();
-  await page.waitForFunction(() => document.querySelectorAll('.chat-image-result').length === 2);
-  assert.equal(requests.filter(item => item.payload).length, 2);
-
+  await page.locator('.image-setting[aria-label="生成设置"]').click();
+  await page.locator('.image-size-choice').last().click();
+  await page.locator('.image-quality-choice[data-quality="high"]').click();
+  await page.getByRole('button', { name: '完成', exact: true }).click();
+  await page.locator('.image-setting[aria-label="生成数量"]').click();
+  await page.locator('.image-count-choice[aria-label="生成 2 张"]').click();
+  await page.locator('.image-prompt').fill('雨夜霓虹下的未来城市');
+  await page.evaluate(() => {
+    const page = document.querySelector('.image-page');
+    page.__chatBefore = localStorage.getItem('pp_api_chat_store_v2:' + encodeURIComponent('email:image@example.test'));
+  });
   completeOnPoll = true;
-  await page.waitForFunction(() => document.querySelectorAll('.chat-image-result img').length === 2);
-  await page.locator('.chat-image-result img').first().click();
+  await page.getByRole('button', { name: '开始生成' }).click();
+  await page.waitForFunction(() => document.querySelectorAll('.image-card img').length === 2, null, { timeout: 10000 });
+  assert.equal(requests.filter(item => item.payload).length, 2);
+  assert.equal(await page.locator('.image-prompt').inputValue(), '雨夜霓虹下的未来城市', 'prompt remains in the workbench');
+  assert.equal(await page.evaluate(() => document.querySelector('.image-page').__chatBefore), await page.evaluate(() =>
+    localStorage.getItem('pp_api_chat_store_v2:' + encodeURIComponent('email:image@example.test'))), 'image tasks must not alter chat state');
+
+  await page.locator('.image-card img').first().click();
   const viewer = page.locator('.sheet').filter({ hasText: '生成结果' });
   await viewer.waitFor();
   assert.match(await viewer.innerText(), /保存[\s\S]*分享[\s\S]*复制提示词/);
@@ -183,31 +206,36 @@ try {
   assert.deepEqual(await page.evaluate(() => JSON.parse(window.__sharedImage.headers)), {});
   await page.evaluate(() => U.closeOverlay());
 
-  await page.locator('.chat-image-tool[aria-label="添加参考图"]').click();
+  await page.locator('.image-attach[aria-label="添加参考图"]').click();
   await page.locator('input[type=file]').setInputFiles({
-    name: 'reference.png',
-    mimeType: 'image/png',
+    name: 'reference.png', mimeType: 'image/png',
     buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XK0WAAAAAElFTkSuQmCC', 'base64')
   });
-  await page.locator('.chat-image-reference').waitFor();
-  await page.locator('.chat-image-count-button').click();
-  await page.locator('.chat-image-count-choice').first().click();
-  await page.locator('.composer textarea').fill('参考图改成水彩风格');
-  await page.locator('.send-btn').click();
+  await page.locator('.image-reference').waitFor();
+  await page.locator('.image-setting[aria-label="生成数量"]').click();
+  await page.locator('.image-count-choice[aria-label="生成 1 张"]').click();
+  await page.locator('.image-prompt').fill('参考图改成水彩风格');
+  await page.getByRole('button', { name: '开始生成' }).click();
   const referenceDeadline = Date.now() + 10000;
   while (requests.length < 3 && Date.now() < referenceDeadline) await page.waitForTimeout(50);
-  assert.equal(requests.length, 5, JSON.stringify(requests.map(item => ({ path: item.path, payload: item.payload, body: !!item.body }))));
-  assert.equal(requests.filter(item => item.payload).length, 2);
+  assert.equal(requests.length, 3);
   assert.ok(requests.some(item => item.body && item.body.toString('utf8').includes('name="image"')));
-  assert.equal(await page.locator('.chat-image-result').count(), 3, 'multiple image tasks stay in one conversation reply');
 
-  await page.locator('.chat-image-prompts-button').click();
-  await page.locator('.chat-image-prompt').first().waitFor();
-  assert.equal(await page.locator('.chat-image-prompt').count(), 2);
-  await page.locator('.chat-image-prompt').first().click();
-  assert.equal(await page.locator('.composer textarea').inputValue(), '一张有电影质感的雨夜海报');
-  await page.locator('.chat-mode-choice').first().click();
-  assert.equal(await page.locator('.chat-image-count-button').isVisible(), false);
+  await page.evaluate(() => { App.go('#/chat'); });
+  await page.locator('.chat-toolbar').waitFor();
+  assert.equal(await page.locator('.chat-image-tool, .chat-mode-choice, .chat-image-result').count(), 0, 'chat must not contain image tools or task results');
+  assert.equal(await page.locator('.image-prompt').count(), 0);
+  assert.equal(await page.locator('.composer textarea').inputValue(), '对话草稿保持独立');
+  await page.locator('.chat-toolbar .chip').first().click();
+  await page.locator('.chat-model-picker').waitFor();
+  assert.equal(await page.locator('.chat-model-picker').getByText('gpt-image-2.6', { exact: true }).count(), 0, 'image models cannot be picked for text chat');
+  assert.equal(await page.locator('.chat-model-picker').getByText('text-model', { exact: true }).count(), 1);
+  await page.evaluate(() => U.closeOverlay());
+  assert.equal(await page.locator('.bubble-row').count(), 2, 'saved chat messages remain intact');
+  const legacySvg = page.locator('.bubble-text').filter({ hasText: '原始 SVG 源码已隐藏' });
+  await legacySvg.waitFor();
+  assert.equal(await page.locator('.bubble-text svg').count(), 0, 'legacy raw SVG is hidden as text');
+  assert.equal(await page.locator('.bubble-text').filter({ hasText: '<path d="M0 0"' }).count(), 0, 'raw SVG source never appears');
 
   for (const width of [320, 375, 390, 430, 768]) {
     await page.setViewportSize({ width, height: 844 });
@@ -224,7 +252,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
   await page.evaluate(() => AppTheme.set('ocean', true));
   assert.deepEqual(errors, []);
-  console.log('Chat image studio: Canvas auth, task polling, multiple results, reference edits, prompts, save/share and responsive layout passed');
+  console.log('Image workbench: independent route, prompt/settings/task state, Canvas generation and edits, results, text-only chat isolation and legacy SVG handling passed');
 } finally {
   await context.close();
   await browser.close();
