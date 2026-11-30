@@ -16,7 +16,7 @@ await context.addInitScript(() => {
       messages: [{ role: 'user', content: '之前的问题' }, { role: 'assistant', content: '<svg viewBox="0 0 24 24"><path d="M0 0"/></svg>' }] }]
   }));
   window.Native = {
-    device: () => JSON.stringify({ platform: 'test', app: '1.41.3' }),
+    device: () => JSON.stringify({ platform: 'test', app: '1.41.4' }),
     secureMode: () => 'sync',
     secureGet: () => sessionStorage.getItem('image-vault') || '',
     secureSet: value => { sessionStorage.setItem('image-vault', value); return true; },
@@ -51,9 +51,14 @@ await page.route('**/__proxy/**', async route => {
   const path = match[2];
   if (match[1] === 'site') {
     if (path === '/api/v1/settings/public') return route.fulfill(envelope({ site_name: 'Pp API' }));
-    if (path === '/api/v1/model-plaza') return route.fulfill(envelope({ groups: [{ id: 8, name: '图像组', models: [
-      { name: 'studio-alias', pricing: { billing_mode: 'image' } }
-    ] }] }));
+    if (path === '/api/v1/model-plaza') return route.fulfill(envelope({ groups: [
+      { id: 8, name: '文本模型组', models: [
+        { name: 'text-model', pricing: { billing_mode: 'token' } }
+      ] },
+      { id: 27, name: '图创空间', description: 'GPT-Image 文生图 / 图生图', models: [
+        { name: 'gpt-image-2.6', pricing: { billing_mode: 'token' } }
+      ] }
+    ] }));
     if (path === '/api/v1/auth/me') return route.fulfill(envelope({ id: 1, email: 'image@example.test', balance: 10 }));
     if (path === '/api/v1/keys') return route.fulfill(envelope({ items: [{ id: 1, name: 'Image test key', key: 'sk-image-test', status: 'active' }] }));
     if (path === '/api/v1/groups/available') return route.fulfill(envelope([]));
@@ -73,7 +78,10 @@ await page.route('**/__proxy/**', async route => {
       modelChannel: {
         defaultImageModel: 'gpt-image-2.6',
         availableModels: ['gpt-image-2.6'],
-        channels: [{ id: 'channel-test', name: '图创空间', enabled: true, models: ['gpt-image-2.6'] }]
+        channels: [
+          { id: 'channel-text', name: '文本渠道', enabled: true, models: ['text-model'] },
+          { id: 'channel-test', name: '图创空间', enabled: true, models: ['gpt-image-2.6'] }
+        ]
       }
     }));
   }
@@ -90,6 +98,7 @@ await page.route('**/__proxy/**', async route => {
   if (path === '/api/v1/canvas/image-tasks/status') {
     const body = request.postDataJSON();
     assert.ok(Array.isArray(body.ids) && body.ids.length);
+    assert.equal(request.headers()['x-user-model-channel-id'], 'channel-test');
     return route.fulfill(envelope(body.ids.map(id => {
       const task = tasks.find(item => item.id === id);
       if (!task) return { id, status: 'failed', error: 'missing task' };
@@ -101,7 +110,10 @@ await page.route('**/__proxy/**', async route => {
     })));
   }
   if (path === '/api/v1/canvas/image-tasks') {
-    if (request.method() === 'GET') return route.fulfill(envelope(history));
+    if (request.method() === 'GET') {
+      assert.equal(request.headers()['x-user-model-channel-id'], 'channel-test');
+      return route.fulfill(envelope(history));
+    }
     if (request.method() === 'POST') {
       assert.equal(request.headers().authorization, 'Bearer fake-canvas-jwt');
       const contentType = request.headers()['content-type'] || '';
@@ -109,7 +121,10 @@ await page.route('**/__proxy/**', async route => {
       requests.push({ path, headers: request.headers(), body });
       if (contentType.startsWith('multipart/form-data')) {
         const text = body.toString('utf8');
+        assert.equal(request.headers()['x-user-model-channel-id'], 'channel-test');
+        assert.equal(request.headers()['x-model-channel-id'], undefined);
         assert.match(text, /name="_canvas_endpoint"\r\n\r\n\/images\/edits/);
+        assert.match(text, /name="_canvas_channel_id"\r\n\r\nchannel-test/);
         assert.match(text, /name="model"\r\n\r\ngpt-image-2\.6/);
         assert.match(text, /name="n"\r\n\r\n1/);
         assert.match(text, /name="size"\r\n\r\n1820x1024/);
@@ -127,7 +142,8 @@ await page.route('**/__proxy/**', async route => {
         return route.fulfill(envelope(task));
       }
       const payload = request.postDataJSON();
-      assert.equal(request.headers()['x-model-channel-id'], 'channel-test');
+      assert.equal(request.headers()['x-user-model-channel-id'], 'channel-test');
+      assert.equal(request.headers()['x-model-channel-id'], undefined);
       assert.equal(payload.endpoint, '/images/generations');
       assert.equal(payload.source, 'canvas');
       assert.equal(payload.channelId, 'channel-test');
@@ -166,7 +182,13 @@ try {
   assert.equal(await page.evaluate(() => location.hash), '#/image');
   assert.equal(await page.locator('.image-quick-row').count(), 0, 'settings are not repeated in a shortcut row');
   assert.equal(await page.locator('.image-setting').count(), 2, 'workbench owns ratio/quality and count controls');
-  await page.waitForFunction(() => document.querySelector('.image-page')?.innerText.includes('gpt-image-2.6'));
+  assert.equal(await page.locator('.image-target-model').innerText(), 'gpt-image-2.6');
+  assert.match(await page.locator('.image-target-meta').innerText(), /图创空间/);
+  assert.equal(await page.locator('.image-target-state').innerText(), '已匹配');
+  assert.equal(await page.locator('.image-generate').evaluate(node => {
+    const style = getComputedStyle(node);
+    return style.width === '100%' || Math.abs(node.getBoundingClientRect().width - node.parentElement.clientWidth) < 1;
+  }), true, 'generate action is full width');
   if (process.env.PP_TEST_SCREENSHOTS) {
     const { mkdir } = await import('node:fs/promises');
     await mkdir(process.env.PP_TEST_SCREENSHOTS, { recursive: true });

@@ -20,7 +20,11 @@
     { key: 'medium', label: '中' },
     { key: 'high', label: '高' }
   ];
-  var FALLBACK_MODEL = 'gpt-image-2.6';
+  var PREFERRED_IMAGE_MODEL = 'gpt-image-2.6';
+  var PREFERRED_IMAGE_GROUP = '图创空间';
+  var FALLBACK_MODEL = PREFERRED_IMAGE_MODEL;
+  var IMAGE_MODEL_RE = /(gpt-image|dall-?e|flux|seedream|imagen|wanx|qwen-image|nano-banana|midjourney|ideogram|recraft)/i;
+  var IMAGE_GROUP_RE = /(图创|图像|绘图|生图|image|canvas|gpt-image)/i;
   var TERMINAL = ['completed', 'complete', 'done', 'succeeded', 'success'];
   var FAILED = ['failed', 'error', 'cancelled', 'canceled'];
   var PENDING = ['queued', 'pending', 'submitted', 'starting'];
@@ -122,19 +126,196 @@
     return U.datetimeSeconds(d);
   }
 
+  function configDataOf(config) {
+    return config && config.data || config || {};
+  }
+
+  function modelChannelOf(config) {
+    var data = configDataOf(config);
+    return data.modelChannel || data.model_channel || {};
+  }
+
+  function listOf(value) {
+    if (Array.isArray(value)) return value;
+    if (value && Array.isArray(value.items)) return value.items;
+    return value === null || value === undefined || value === '' ? [] : [value];
+  }
+
+  function uniqueText(values) {
+    var seen = Object.create(null);
+    return values.map(safeText).filter(function (value) {
+      var key = value.toLowerCase();
+      if (!value || seen[key]) return false;
+      seen[key] = true;
+      return true;
+    });
+  }
+
+  function modelNames(value) {
+    return uniqueText(listOf(value).map(function (item) {
+      if (typeof item === 'string') return item;
+      return item && (item.name || item.id || item.model);
+    }));
+  }
+
+  function sameText(left, right) {
+    return safeText(left).toLowerCase() === safeText(right).toLowerCase();
+  }
+
+  function hasImageMode(value) {
+    if (!value || typeof value !== 'object') return false;
+    var pricing = value.pricing || {};
+    return [value.mode, value.type, value.billing_mode, pricing.billing_mode].some(function (mode) {
+      return /^image(?:$|[-_\s])/i.test(safeText(mode));
+    });
+  }
+
+  function isImageModel(value) {
+    var name = typeof value === 'string' ? value : value && (value.name || value.id || value.model);
+    return hasImageMode(value) || IMAGE_MODEL_RE.test(safeText(name)) || sameText(name, PREFERRED_IMAGE_MODEL);
+  }
+
+  function channelModels(channel) {
+    return modelNames(channel && (channel.models || channel.availableModels || channel.imageModels));
+  }
+
+  function isChannelEnabled(channel) {
+    if (!channel) return false;
+    return channel.enabled !== false && channel.enabled !== 0 && channel.enabled !== 'false' &&
+      channel.disabled !== true;
+  }
+
+  function isImageChannel(channel) {
+    if (!channel) return false;
+    if (IMAGE_GROUP_RE.test(safeText(channel.name || channel.remark))) return true;
+    return channelModels(channel).some(isImageModel);
+  }
+
+  function plazaGroups(plaza) {
+    var data = plaza && (plaza.groups ? plaza : plaza.data) || plaza || {};
+    return Array.isArray(data.groups) ? data.groups : [];
+  }
+
+  function isImageGroup(group) {
+    if (!group) return false;
+    if (sameText(group.name, PREFERRED_IMAGE_GROUP) || hasImageMode(group)) return true;
+    if (IMAGE_GROUP_RE.test([group.name, group.description, group.remark].map(safeText).join(' '))) return true;
+    return listOf(group.models).some(isImageModel);
+  }
+
+  function channelSupports(channel, model) {
+    var models = channelModels(channel);
+    if (models.length) return models.some(function (name) { return sameText(name, model); });
+    return isImageChannel(channel);
+  }
+
+  function bestChannelFor(groupName, model, channels) {
+    return channels.filter(function (channel) {
+      return safeText(channel.id) && isChannelEnabled(channel) && channelSupports(channel, model);
+    }).sort(function (left, right) {
+      function score(channel) {
+        var value = 0;
+        if (sameText(channel.name, PREFERRED_IMAGE_GROUP)) value += 120;
+        if (sameText(channel.name, groupName)) value += 80;
+        if (channelModels(channel).some(function (name) { return sameText(name, model); })) value += 40;
+        if (isImageChannel(channel)) value += 20;
+        return value;
+      }
+      return score(right) - score(left);
+    })[0] || null;
+  }
+
+  function resolveImageTarget(config, plaza) {
+    var data = configDataOf(config);
+    var channelConfig = modelChannelOf(config);
+    var channels = listOf(channelConfig.channels).filter(function (channel) {
+      return channel && safeText(channel.id) && isChannelEnabled(channel);
+    });
+    var availableModels = modelNames(channelConfig.availableModels);
+    var defaultModels = modelNames([
+      channelConfig.defaultImageModel, channelConfig.default_image_model,
+      channelConfig.defaultModel
+    ]).filter(isImageModel);
+    var groups = plazaGroups(plaza).filter(isImageGroup);
+    var candidates = [];
+    var candidateKeys = Object.create(null);
+
+    function addCandidate(group, model, channel) {
+      if (!channel || !model) return;
+      var groupName = safeText(group && group.name) || safeText(channel.name) || PREFERRED_IMAGE_GROUP;
+      var key = [safeText(channel.id), groupName.toLowerCase(), model.toLowerCase()].join(':');
+      if (candidateKeys[key]) return;
+      candidateKeys[key] = true;
+      var score = 0;
+      if (sameText(model, PREFERRED_IMAGE_MODEL)) score += 1000;
+      if (sameText(groupName, PREFERRED_IMAGE_GROUP)) score += 500;
+      if (isImageModel(model)) score += 100;
+      if (isImageGroup(group)) score += 40;
+      if (sameText(channel.name, PREFERRED_IMAGE_GROUP)) score += 200;
+      if (sameText(channel.name, groupName)) score += 80;
+      if (defaultModels.some(function (name) { return sameText(name, model); })) score += 60;
+      if (availableModels.some(function (name) { return sameText(name, model); })) score += 30;
+      if (channelModels(channel).some(function (name) { return sameText(name, model); })) score += 20;
+      candidates.push({
+        model: model,
+        groupName: groupName,
+        groupId: safeText(group && group.id),
+        channelId: safeText(channel.id),
+        channelName: safeText(channel.name) || safeText(groupName),
+        channel: channel,
+        group: group || null,
+        score: score
+      });
+    }
+
+    groups.forEach(function (group) {
+      var names = modelNames(group.models);
+      if (!names.length && isImageGroup(group)) {
+        names = uniqueText([PREFERRED_IMAGE_MODEL].concat(defaultModels, availableModels));
+      }
+      names.filter(isImageModel).forEach(function (name) {
+        addCandidate(group, name, bestChannelFor(group.name, name, channels));
+      });
+    });
+
+    channels.forEach(function (channel) {
+      var names = channelModels(channel);
+      if (!names.length && isImageChannel(channel)) {
+        names = uniqueText([PREFERRED_IMAGE_MODEL].concat(defaultModels, availableModels));
+      }
+      names.filter(function (name) {
+        return isImageModel(name) || defaultModels.some(function (item) { return sameText(item, name); }) ||
+          availableModels.some(function (item) { return sameText(item, name); });
+      }).forEach(function (name) {
+        var group = groups.filter(function (item) {
+          return modelNames(item.models).some(function (model) { return sameText(model, name); });
+        })[0] || groups.filter(function (item) {
+          return sameText(item.name, channel.name);
+        })[0] || null;
+        addCandidate(group || { name: channel.name }, name, channel);
+      });
+    });
+
+    candidates.sort(function (left, right) {
+      return right.score - left.score || left.model.localeCompare(right.model) ||
+        left.groupName.localeCompare(right.groupName) || left.channelName.localeCompare(right.channelName);
+    });
+    return candidates[0] || null;
+  }
+
   function configModel(config) {
-    var data = config && config.data || config || {};
+    var target = resolveImageTarget(config, null);
+    if (target) return target.model;
+    var data = configDataOf(config);
     var channel = data.modelChannel || data.model_channel || {};
-    var models = Array.isArray(channel.availableModels) ? channel.availableModels : [];
-    return safeText(channel.defaultImageModel || channel.defaultModel ||
-      channel.default_image_model || models[0] || FALLBACK_MODEL);
+    var models = modelNames(channel.availableModels || channel.models).filter(isImageModel);
+    return safeText(channel.defaultImageModel || channel.default_image_model ||
+      channel.defaultModel || models[0]);
   }
 
   function channelOf(config) {
-    var data = config && config.data || config || {};
-    var channel = data.modelChannel || data.model_channel || {};
-    var channels = Array.isArray(channel.channels) ? channel.channels : [];
-    return channels.filter(function (item) { return item && item.enabled !== false; })[0] || null;
+    var target = resolveImageTarget(config, null);
+    return target && target.channel || null;
   }
 
   function aspectOf(size) {
@@ -379,12 +560,14 @@
   function createCanvasTask(options) {
     options = options || {};
     var prompt = safeText(options.prompt);
-    var model = safeText(options.model) || FALLBACK_MODEL;
+    var target = options.target || resolveImageTarget(options.config, options.plaza);
+    var model = safeText(options.model) || target && target.model;
     var size = safeText(options.size) || '1024x1024';
     var quality = safeText(options.quality) || 'auto';
     var clientTaskId = safeText(options.clientTaskId) ||
       'pp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
-    var channelId = safeText(options.channelId || channelOf(options.config) && channelOf(options.config).id);
+    var channelId = safeText(options.channelId || target && target.channelId);
+    if (!model || !channelId) return Promise.reject(new Error('未找到可用的生图模型与渠道'));
     var payload = {
       endpoint: options.reference ? '/images/edits' : '/images/generations',
       nodeId: '', source: 'canvas', sourceId: '', clientTaskId: clientTaskId,
@@ -441,8 +624,10 @@
     var page = h('div', { class: 'page image-page' });
     page.appendChild(C.modelTabs('image'));
 
-    var model = FALLBACK_MODEL;
+    var target = null;
+    var model = '';
     var configData = null;
+    var plazaData = null;
     var settingsKey = 'image_settings:' + (global.Api.AUTH.currentId() || 'guest');
     var savedSettings = U.store.get(settingsKey, {});
     var size = SIZES.filter(function (item) { return item.key === savedSettings.size; })[0] || SIZES[0];
@@ -458,6 +643,7 @@
       tasks: [],
       promptExamples: [],
       promptsState: 'loading',
+      target: 'loading',
       error: ''
     };
     function saveSettings() {
@@ -493,7 +679,7 @@
     page.appendChild(fileInput);
 
     var promptInput = h('textarea', {
-      class: 'image-prompt', rows: '4', maxlength: '4000',
+      class: 'image-prompt', rows: '6', maxlength: '4000',
       placeholder: '描述你想生成的画面…',
       'aria-label': '生图提示词',
       oninput: function () { updateComposer(); }
@@ -520,8 +706,18 @@
     var promptButton = h('button', {
       type: 'button', class: 'image-attach', title: '添加参考图', 'aria-label': '添加参考图',
       onclick: chooseReference
-    }, h('span', { html: U.ic('image', 19) }));
-    var modelLabel = h('span', null, '正在读取模型');
+    }, h('span', { class: 'image-attach-icon', html: U.ic('plus', 19) }),
+      h('span', { class: 'image-attach-copy' },
+        h('strong', null, '添加参考图'),
+        h('small', null, '支持 PNG、JPG、WebP')),
+      h('span', { class: 'image-attach-action' }, '选择'));
+    var modelName = h('strong', { class: 'image-target-model' }, '正在匹配生图模型');
+    var targetMeta = h('small', { class: 'image-target-meta' }, '正在读取模型广场与生图设置…');
+    var targetStatus = h('span', { class: 'image-target-state' }, '连接中');
+    var targetHost = h('div', { class: 'image-target' },
+      h('span', { class: 'image-target-icon', html: U.ic('image', 20) }),
+      h('span', { class: 'image-target-copy' }, modelName, targetMeta),
+      targetStatus);
     var settingsButton = h('button', {
       type: 'button', class: 'image-setting', 'aria-label': '生成设置',
       onclick: function () { openSettings(); }
@@ -541,15 +737,20 @@
     var examplesHost = h('div', { class: 'image-examples' });
     var statusHost = h('div', { class: 'image-status' });
     var submitError = h('div', { class: 'image-submit-error', hidden: true });
+    var promptCount = h('small', { class: 'image-prompt-count' }, '0 / 4000');
 
     function updateComposer() {
       var hasPrompt = !!safeText(promptInput.value);
-      generateButton.disabled = !hasPrompt || state.submitting || !global.Api.AUTH.isLogged() || state.auth !== 'ready';
+      var targetReady = !!(target && target.model && target.channelId);
+      generateButton.disabled = !hasPrompt || state.submitting || !targetReady ||
+        !global.Api.AUTH.isLogged() || state.auth !== 'ready';
       generateButton.classList.toggle('is-loading', state.submitting);
       generateButton.setAttribute('aria-busy', state.submitting ? 'true' : 'false');
       generateButton.lastElementChild.textContent = state.submitting ? '生成中' : '生成';
       if (state.submitting) generateButton.firstElementChild.innerHTML = U.ic('clock', 18);
       else generateButton.firstElementChild.innerHTML = U.ic('sparkle', 18);
+      promptCount.textContent = promptInput.value.length + ' / 4000';
+      submitError.hidden = !!state.submitting || !state.error;
     }
 
     function openSettings() {
@@ -591,8 +792,12 @@
         h('div', { class: 'image-sheet-label' }, '画面比例'), grid,
         h('div', { class: 'image-sheet-label' }, '生成质量'), qualityGrid,
         h('div', { class: 'image-model-readout' },
-          h('span', null, '当前模型'), h('strong', null, model),
-          h('small', null, channelOf(configData) && channelOf(configData).name || '平台默认渠道'))
+          h('span', null, '当前使用'),
+          h('strong', { class: 'image-current-model' }, model || '未匹配'),
+          h('small', { class: 'image-current-group' }, '分组 · ' + (target && target.groupName || '等待模型广场')),
+          h('small', { class: 'image-current-channel' },
+            '渠道 · ' + (target && target.channelName || '等待生图渠道') +
+            (target && target.channelId ? ' · ' + target.channelId : '')))
       ), actions: [{ label: '完成', onClick: function () { saveSettings(); paint(); updateComposer(); } }] });
     }
 
@@ -682,7 +887,7 @@
       card.appendChild(visual);
       var copy = h('div', { class: 'image-card-copy' },
         h('strong', { title: taskPrompt(task) }, taskPrompt(task)),
-        h('small', null, [safeText(task.model || model),
+        h('small', null, [safeText(task.model || model), safeText(task.groupName || task.group_name),
           localDateTimeSeconds(taskTime(task)) || U.ago(taskTime(task))].filter(Boolean).join(' · ')));
       card.appendChild(copy);
       if (isFailed(task)) {
@@ -739,11 +944,12 @@
     }
 
     function loadHistory(jwt) {
+      if (!target || !target.channelId) return Promise.resolve();
       pageGeneration++;
       var generation = pageGeneration;
       state.history = 'loading';
       paintHistory();
-      return global.Api.canvasTasks(jwt).then(function (tasks) {
+      return global.Api.canvasTasks(jwt, target.channelId).then(function (tasks) {
         if (disposed || generation !== pageGeneration) return;
         state.tasks = mergeTasks(tasks);
         state.history = 'ready';
@@ -809,10 +1015,10 @@
     function deleteTask(task) {
       var id = taskId(task);
       if (!id) return;
-      var target = task;
+      var taskRecord = task;
       function removeLocal() {
-        state.tasks = state.tasks.filter(function (item) { return !sameTask(item, target); });
-        saveLocalTasks(loadLocalTasks().filter(function (item) { return !sameTask(item, target); }));
+        state.tasks = state.tasks.filter(function (item) { return !sameTask(item, taskRecord); });
+        saveLocalTasks(loadLocalTasks().filter(function (item) { return !sameTask(item, taskRecord); }));
         U.closeOverlay();
         paintHistory();
         U.toast('已删除记录', 'ok');
@@ -821,13 +1027,19 @@
         removeLocal();
         return;
       }
-      global.App.canvasSession().then(function (jwt) { return global.Api.canvasDeleteTask(jwt, id); }).then(removeLocal)
+      if (!target || !target.channelId) {
+        U.toast('生图渠道尚未就绪，请稍后再试', 'err');
+        return;
+      }
+      global.App.canvasSession().then(function (jwt) {
+        return global.Api.canvasDeleteTask(jwt, id, target.channelId);
+      }).then(removeLocal)
         .catch(function (error) { U.toast(errorMessage(error), 'err'); });
     }
 
     function resumeTasks(jwt) {
       clearTimeout(pollTimer);
-      if (disposed) return;
+      if (disposed || !target || !target.channelId) return;
       var ids = state.tasks.filter(isRunning).map(taskId).filter(Boolean);
       statusHost.classList.remove('active', 'error');
       statusHost.textContent = ids.length ? '正在等待 ' + ids.length + ' 个生成任务' : '';
@@ -838,7 +1050,7 @@
     function poll(jwt, ids) {
       if (disposed || pollInFlight) return;
       pollInFlight = true;
-      global.Api.canvasTaskStatus(jwt, ids).then(function (tasks) {
+      global.Api.canvasTaskStatus(jwt, ids, target && target.channelId).then(function (tasks) {
         if (disposed) return;
         var values = arrOf(tasks);
         values.forEach(updateTask);
@@ -871,7 +1083,7 @@
     }
 
     function syncTaskHistory() {
-      if (disposed || !global.Api.AUTH.isLogged()) return Promise.resolve();
+      if (disposed || !global.Api.AUTH.isLogged() || !target || !target.channelId) return Promise.resolve();
       return App.canvasSession().then(function (jwt) {
         if (disposed) return;
         return loadHistory(jwt);
@@ -881,6 +1093,12 @@
     function submit() {
       var prompt = safeText(promptInput.value);
       if (!prompt || state.submitting) return;
+      if (!target || !target.model || !target.channelId) {
+        submitError.hidden = false;
+        submitError.textContent = state.target === 'error' ? '未找到可用的生图模型与渠道，请重新匹配。' :
+          '正在匹配可用的生图模型与渠道，请稍候。';
+        return;
+      }
       if (!global.Api.AUTH.isLogged()) {
         U.sheet({ title: '登录后生图', body: h('div', { class: 'image-login-note' },
           h('span', { html: U.ic('sparkle', 30) }),
@@ -934,7 +1152,7 @@
     }
 
     function createOne(jwt, prompt, selectedSize, index) {
-      var channel = channelOf(configData);
+      var selected = target;
       var clientTaskId = 'pp-' + Date.now() + '-' + index + '-' + Math.random().toString(36).slice(2, 7);
       var taskBase = {
         clientTaskId: clientTaskId,
@@ -942,7 +1160,10 @@
         source: 'canvas',
         status: 'queued',
         prompt: prompt,
-        model: model,
+        model: selected.model,
+        groupName: selected.groupName,
+        channelName: selected.channelName,
+        channelId: selected.channelId,
         created_at: new Date().toISOString(),
         localOnly: true
       };
@@ -951,8 +1172,8 @@
       var payload = {
         endpoint: reference ? '/images/edits' : '/images/generations',
         nodeId: '', source: 'canvas', sourceId: '', clientTaskId: clientTaskId,
-        prompt: prompt, channelId: channel && channel.id || '',
-        request: { model: model, prompt: prompt, n: 1, size: selectedSize }
+        prompt: prompt, channelId: selected.channelId,
+        request: { model: selected.model, prompt: prompt, n: 1, size: selectedSize }
       };
       if (quality.key !== 'auto') payload.request.quality = quality.key;
       if (reference) {
@@ -961,7 +1182,7 @@
           var normalized = Object.assign({}, task || {}, {
             clientTaskId: clientTaskId,
             id: task && taskId(task) || clientTaskId,
-            prompt: task && task.prompt || prompt, model: task && task.model || model,
+            prompt: task && task.prompt || prompt, model: task && task.model || selected.model,
             status: task && task.status || 'queued'
           });
           updateTask(normalized);
@@ -976,7 +1197,7 @@
         var normalized = Object.assign({}, task || {}, {
           clientTaskId: clientTaskId,
           id: task && taskId(task) || clientTaskId,
-          prompt: task && task.prompt || prompt, model: task && task.model || model,
+          prompt: task && task.prompt || prompt, model: task && task.model || selected.model,
           status: task && task.status || 'queued'
         });
         updateTask(normalized);
@@ -1002,8 +1223,19 @@
         ));
       }
       settingsHost.innerHTML = '';
-      settingsHost.append(modelLabel, settingsButton, countButton);
-      modelLabel.textContent = model;
+      settingsHost.append(settingsButton, countButton);
+      modelName.textContent = model || '正在匹配生图模型';
+      var targetLabels = target ? [target.groupName, target.channelName]
+        .map(safeText)
+        .filter(function (label, index, list) {
+          return label && list.indexOf(label) === index;
+        }) : [];
+      targetMeta.textContent = targetLabels.length ? targetLabels.join(' · ') :
+        state.target === 'error' ? '模型广场与生图设置暂未匹配' : '正在读取模型广场与生图设置…';
+      targetHost.classList.toggle('is-ready', !!(target && target.model && target.channelId));
+      targetHost.classList.toggle('is-error', state.target === 'error');
+      targetStatus.textContent = target && target.model && target.channelId ? '已匹配' :
+        state.target === 'error' ? '未匹配' : '连接中';
       settingsButton.querySelector('b').textContent = size.label + ' · ' + quality.label;
       countButton.querySelector('b').textContent = String(count);
       authHost.innerHTML = '';
@@ -1012,9 +1244,9 @@
           h('span', { html: U.ic('lock', 18) }),
           h('span', null, '登录后使用你的账户生成图片'),
           h('button', { type: 'button', class: 'btn btn-primary', onclick: authLogin }, '登录')));
-      } else if (state.config === 'loading' || state.auth === 'loading') {
+      } else if (state.config === 'loading' || state.auth === 'loading' || state.target === 'loading') {
         authHost.appendChild(h('div', { class: 'image-auth-note image-auth-loading' },
-          h('span', { class: 'image-spinner small' }), h('span', null, '正在连接生图服务…')));
+          h('span', { class: 'image-spinner small' }), h('span', null, '正在匹配模型与生图渠道…')));
       } else if (state.auth === 'error') {
         authHost.appendChild(h('div', { class: 'image-auth-note error' },
           h('span', { html: U.ic('alert', 18) }), h('span', null, state.error),
@@ -1025,21 +1257,44 @@
       renderPromptExamples();
     }
 
+    function clearTaskScope() {
+      clearTimeout(pollTimer);
+      state.tasks = [];
+      state.history = 'loading';
+      paintHistory();
+    }
+
     function bootstrap(force) {
       var revision = ++state.bootRevision;
       state.auth = global.Api.AUTH.isLogged() ? 'loading' : 'guest';
       state.config = 'loading';
+      state.target = 'loading';
       state.error = '';
+      target = null;
+      model = '';
       paint();
-      global.Api.canvasConfig().then(function (config) {
+      Promise.all([global.Api.canvasConfig(),
+        C.plazaModels ? global.Api.plaza().catch(function () { return null; }) : Promise.resolve(null)])
+        .then(function (values) {
         if (disposed || revision !== state.bootRevision) return;
-        configData = config;
-        model = configModel(config);
+        configData = values[0];
+        plazaData = values[1];
+        target = resolveImageTarget(configData, plazaData);
+        if (!target && !values[1]) target = resolveImageTarget(configData, null);
+        model = target && target.model || '';
+        state.target = target ? 'ready' : 'error';
         state.config = 'ready';
+        if (!target) state.error = '未找到可用的生图模型与渠道';
+        clearTaskScope();
         paint();
         if (!global.Api.AUTH.isLogged()) return null;
         return App.canvasSession(!!force).then(function (jwt) {
           if (disposed || revision !== state.bootRevision) return;
+          if (!target) {
+            state.auth = 'error';
+            paint();
+            return null;
+          }
           state.auth = 'ready';
           paint();
           loadHistory(jwt);
@@ -1048,6 +1303,7 @@
       }).catch(function (error) {
         if (disposed || revision !== state.bootRevision) return;
         state.config = 'error';
+        state.target = 'error';
         state.auth = 'error';
         state.error = errorMessage(error);
         paint();
@@ -1056,18 +1312,32 @@
       });
     }
 
-    var composer = h('section', { class: 'image-composer' },
-      h('div', { class: 'image-composer-head' },
-        h('div', null, h('strong', null, '创作用于当前账号'), h('small', null, '模型与额度跟随平台同步')),
+    var composer = h('section', { class: 'image-composer', 'aria-label': '生图工作台' },
+      h('div', { class: 'image-workbench-head' },
+        h('div', null, h('strong', null, '图像创作'), h('small', null, '当前账号 · 生图工作台')),
         h('button', { type: 'button', class: 'image-prompt-refresh', 'aria-label': '换一组提示词灵感',
-          onclick: function () { loadPrompts(); } }, h('span', { html: U.ic('refresh', 15) }), '灵感')),
-      promptInput,
-      referenceHost,
-      h('div', { class: 'image-composer-foot' },
+          onclick: function () { loadPrompts(); } }, h('span', { html: U.ic('refresh', 15) }), '换灵感')),
+      targetHost,
+      h('div', { class: 'image-prompt-field' },
+        h('div', { class: 'image-field-head' },
+          h('label', { for: 'image-prompt-input' }, '画面描述'),
+          promptCount),
+        promptInput,
+        h('small', { class: 'image-prompt-hint' }, '描述主体、构图、光线与风格，细节越具体越好。')),
+      h('div', { class: 'image-reference-field' },
+        h('div', { class: 'image-field-head' },
+          h('span', null, '参考图'),
+          h('small', { class: 'image-optional' }, '可选')),
         promptButton,
-        h('div', { class: 'image-compose-meta' }, settingsHost),
-        h('div', { class: 'image-compose-main' }, generateButton))
-    );
+        referenceHost),
+      h('div', { class: 'image-option-field' },
+        h('div', { class: 'image-field-head' },
+          h('span', null, '生成设置'),
+          h('small', null, '尺寸、质量与数量')),
+        settingsHost),
+      h('div', { class: 'image-generate-zone' }, generateButton,
+        h('small', { class: 'image-generate-hint' }, '生成结果会保留在当前账号的历史记录中')));
+    promptInput.id = 'image-prompt-input';
     page.appendChild(composer);
     page.appendChild(authHost);
     page.appendChild(submitError);

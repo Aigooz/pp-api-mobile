@@ -10,8 +10,8 @@ android {
         applicationId 'com.ppapi.mobile'
         minSdk 23
         targetSdk 34
-        versionCode 53
-        versionName '1.41.3'
+        versionCode 54
+        versionName '1.41.4'
     }
 
     buildTypes {

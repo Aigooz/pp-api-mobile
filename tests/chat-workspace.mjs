@@ -9,9 +9,50 @@ const base = `http://127.0.0.1:${server.address().port}`;
 const ok = data => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
 let completionCalls = 0;
 let requestGate = null;
+let modelRequests = [];
+let modelHold = null;
 const screenshotDir = process.env.PP_TEST_SCREENSHOTS;
 if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
 const longModel = 'claude-sonnet-' + 'long-model-name-'.repeat(8);
+const sharedModel = 'shared-model';
+const tokenTwoModel = 'token-two-model';
+const tokenOneKey = 'sk-test-token-a';
+const tokenTwoKey = 'sk-test-token-b';
+const noModelKey = 'sk-other-0';
+const tokenLabels = {
+  [tokenOneKey]: '测试令牌 A',
+  [tokenTwoKey]: '这是一个非常长的令牌名称用于测试布局',
+  [noModelKey]: '其他令牌 1'
+};
+
+function modelsForToken(token) {
+  if (token === tokenOneKey) {
+    return [
+      { id: 'demo-model', context_length: 16384 },
+      { id: sharedModel, context_length: 8192 },
+      { id: longModel },
+      { id: 'gpt-image-2.6' }
+    ];
+  }
+  if (token === tokenTwoKey) {
+    return [
+      { id: sharedModel, context_length: 8192 },
+      { id: tokenTwoModel, context_length: 4096 },
+      { id: 'token-two-secondary' }
+    ];
+  }
+  if (token === noModelKey) return [];
+  return [{ id: 'other-' + token.replace(/[^a-z0-9-]/gi, '').slice(-12), context_length: 2048 }];
+}
+
+function holdModels(token) {
+  let release;
+  let startedResolve;
+  const promise = new Promise(resolve => { release = resolve; });
+  const started = new Promise(resolve => { startedResolve = resolve; });
+  modelHold = { token, promise, startedResolve, armed: false };
+  return { started, release };
+}
 
 async function setup(engine) {
   const browser = await engine.launch({ headless: true });
@@ -62,16 +103,28 @@ async function setup(engine) {
     }] }));
     if (path === '/api/v1/auth/me') return route.fulfill(ok({ id: 1, email: 'test@example.test', balance: 3 }));
     if (path === '/api/v1/keys') return route.fulfill(ok({ items: [
-      { id: 1, name: '测试令牌', key: 'fake-key', status: 'active' },
-      { id: 2, name: '这是一个非常长的令牌名称用于测试布局', key: 'sk-012345678901234567890123456789', status: 'active' },
+      { id: 1, name: '测试令牌 A', key: tokenOneKey, status: 'active' },
+      { id: 2, name: '这是一个非常长的令牌名称用于测试布局', key: tokenTwoKey, status: 'active' },
       { id: 3, name: 'long-disabled-token-name-'.repeat(6), key: 'sk-disabled', status: 'disabled' },
       ...Array.from({ length: 12 }, (_, i) => ({ id: i + 4, name: '其他令牌 ' + (i + 1), key: 'sk-other-' + i, status: 'active' }))
     ] }));
-    if (path === '/v1/models') return route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({ data: [{ id: 'demo-model', context_length: 16384 }, { id: longModel }, { id: 'gpt-image-2.6' }] })
-    });
+    if (path === '/v1/models') {
+      const authorization = route.request().headers().authorization || '';
+      const token = authorization.replace(/^Bearer\s+/i, '');
+      modelRequests.push(token);
+      const hold = modelHold;
+      if (hold && hold.token === token && !hold.armed) {
+        hold.armed = true;
+        hold.startedResolve();
+        await hold.promise;
+        modelHold = null;
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ data: modelsForToken(token) })
+      });
+    }
     if (path === '/v1/chat/completions') {
       completionCalls++;
       const payload = route.request().postDataJSON();
@@ -168,10 +221,67 @@ async function closeSheet(page) {
   await page.locator('.sheet').waitFor({ state: 'detached' });
 }
 
+async function openTokenPicker(page) {
+  await page.locator('.chat-toolbar .chip').nth(1).click();
+  await page.locator('.chat-key-picker').waitFor();
+}
+
+async function chooseToken(page, key) {
+  await openTokenPicker(page);
+  const label = tokenLabels[key];
+  assert.ok(label, 'test must know the token label');
+  const row = page.locator('.chat-key-picker .list-item').filter({ hasText: label });
+  await row.first().click();
+  await page.locator('.chat-key-picker').waitFor({ state: 'detached' });
+}
+
+async function selectModel(page, name) {
+  const chip = page.locator('.chat-toolbar .chip').first();
+  await page.waitForFunction(() => document.querySelector('.composer-meta')?.textContent
+    ?.includes('正在读取模型') === false);
+  await chip.click();
+  try {
+    await page.locator('.chat-model-picker').waitFor({ timeout: 1200 });
+  } catch (error) {
+    await page.waitForFunction(() => {
+      const label = document.querySelector('.chat-toolbar .chip span')?.textContent || '';
+      return !label.includes('正在读取模型');
+    });
+    await chip.click();
+    await page.locator('.chat-model-picker').waitFor();
+  }
+  await page.locator('.chat-model-picker .list-item').filter({ hasText: name }).first().click();
+  await page.locator('.chat-model-picker').waitFor({ state: 'detached' });
+}
+
+async function waitForModelName(page, name) {
+  await page.locator('.composer-meta').getByText(name, { exact: true }).waitFor();
+}
+
+function storedActiveSession(page) {
+  return page.evaluate(() => {
+    const raw = localStorage.getItem('pp_api_chat_store_v2:' + encodeURIComponent('email:test@example.test'));
+    const state = JSON.parse(raw);
+    return state.sessions.find(session => session.id === state.activeId);
+  });
+}
+
+async function assertModelState(page, model, keyId) {
+  const session = await storedActiveSession(page);
+  assert.equal(session.model, model);
+  assert.equal(String(session.keyId), String(keyId));
+  assert.equal(await page.evaluate(() => S.chatModel), model);
+  assert.equal(await page.locator('.chat-toolbar .chip').first().locator('span').innerText(),
+    model || '无可用文本模型');
+  await waitForModelName(page, model || '无可用文本模型');
+}
+
 try {
   for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     completionCalls = 0;
     requestGate = null;
+    modelRequests = [];
+    modelHold = null;
     let releaseStream = null;
     const { browser, context, page, errors } = await setup(engine);
     try {
@@ -204,6 +314,60 @@ try {
         assert.ok(Math.abs((path.left + path.right) / 2 - 12) < .75, JSON.stringify(path));
         assert.ok(Math.abs((path.top + path.bottom) / 2 - 12) < .75, JSON.stringify(path));
       });
+
+      // A token switch invalidates the old picker immediately and ignores its slower response.
+      await waitForModelName(page, 'demo-model');
+      await selectModel(page, sharedModel);
+      await assertModelState(page, sharedModel, 1);
+      await page.waitForTimeout(400);
+      await chooseToken(page, tokenTwoKey);
+      await waitForModelName(page, sharedModel);
+      await assertModelState(page, sharedModel, 2);
+
+      // Hold token A's request open, switch to B, then verify A cannot overwrite B.
+      const held = holdModels(tokenOneKey);
+      await chooseToken(page, tokenOneKey);
+      await held.started;
+      assert.match((await page.locator('.chat-toolbar .chip').first().locator('span').innerText()),
+        /正在读取模型/);
+      await page.locator('.chat-toolbar .chip').first().click();
+      await page.getByText('正在读取当前令牌的模型', { exact: true }).waitFor();
+      assert.equal(await page.locator('.chat-model-picker').count(), 0);
+
+      await chooseToken(page, tokenTwoKey);
+      await waitForModelName(page, sharedModel);
+      await assertModelState(page, sharedModel, 2);
+      held.release();
+      await page.waitForTimeout(250);
+      await assertModelState(page, sharedModel, 2);
+      await page.locator('.chat-toolbar .chip').first().click();
+      await page.locator('.chat-model-picker').waitFor();
+      assert.equal(await page.locator('.chat-model-picker').getByText(longModel, { exact: true }).count(), 0);
+      assert.ok(await page.locator('.chat-model-picker').getByText(tokenTwoModel, { exact: true }).count());
+      await closeSheet(page);
+
+      // Reusing a model from the previous token keeps it only when the new key permits it.
+      await selectModel(page, tokenTwoModel);
+      await assertModelState(page, tokenTwoModel, 2);
+      await chooseToken(page, tokenOneKey);
+      await waitForModelName(page, 'demo-model');
+      await assertModelState(page, 'demo-model', 1);
+      assert.ok(modelRequests.includes(tokenOneKey));
+      assert.ok(modelRequests.includes(tokenTwoKey));
+
+      // A key with no permitted text model must not dispatch a completion.
+      await chooseToken(page, noModelKey);
+      await waitForModelName(page, '无可用文本模型');
+      await assertModelState(page, '', 4);
+      const callsBeforeEmptyModel = completionCalls;
+      await page.locator('.composer textarea').fill('没有模型时不得发送');
+      await page.locator('.send-btn').click();
+      await page.getByText('当前令牌没有可用文本模型', { exact: true }).waitFor();
+      assert.equal(completionCalls, callsBeforeEmptyModel);
+      assert.equal(await page.locator('.bubble-row').filter({ hasText: '没有模型时不得发送' }).count(), 0);
+      await page.locator('.composer textarea').fill('');
+      await chooseToken(page, tokenOneKey);
+      await waitForModelName(page, 'demo-model');
 
       // Cover long names, disabled tokens and scrolling on Android/iOS engines.
       for (const width of [320, 390, 768]) {

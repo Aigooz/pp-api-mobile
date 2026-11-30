@@ -192,10 +192,6 @@
       state.activeId = session.id;
       Store.save(accountId, state);
     }
-    if (global.S.useSelectedChatModel && global.S.chatModel) {
-      session.model = isImageModel(global.S.chatModel) ? '' : global.S.chatModel;
-      global.S.useSelectedChatModel = false;
-    }
     if (isImageModel(session.model)) {
       session.model = '';
       if (isImageModel(global.S.chatModel)) global.S.chatModel = '';
@@ -210,6 +206,11 @@
     var modelList = [];
     var modelLimits = {};
     var modelLimitsKey = null;
+    var modelScopeKey = null;
+    var modelReadyScope = null;
+    var modelLoadingScope = null;
+    var modelPreference = session.model || '';
+    var modelPicker = null;
     var plazaLimitSource = null;
     var plazaLimits = {};
     var modelsRun = 0;
@@ -320,11 +321,102 @@
       h('div', { class: 'composer-footer' }, info, tokenButton)));
 
     function activeKey() {
+      if (!keys.length) return null;
+      var keyId = String(session.keyId || '');
+      var selected = keyId && keys.filter(function (key) {
+        return String(key.id || '') === keyId;
+      })[0];
+      if (selected) return selected;
       return keys.filter(function (key) {
-        return String(key.id) === String(session.keyId);
-      })[0] || keys.filter(function (key) {
         return String(key.status) === 'active';
       })[0] || keys[0] || null;
+    }
+
+    function scopeKeyFor(key) {
+      return key ? [
+        String(key.id || ''),
+        String(key.group_id || ''),
+        String(key.group && key.group.id || ''),
+        String(key.key || ''),
+        String(key.status || 'active')
+      ].join(':') : '';
+    }
+
+    function setChatModel(name, persist) {
+      name = String(name || '');
+      session.model = name;
+      global.S.chatModel = name;
+      if (persist !== false) saveNow();
+      paintModelInfo();
+    }
+
+    function closeModelPicker() {
+      var picker = modelPicker;
+      modelPicker = null;
+      if (picker) picker.close();
+    }
+
+    function beginModelScope(key) {
+      var scope = scopeKeyFor(key);
+      if (scope === modelScopeKey) {
+        if (streaming) abortGeneration(false);
+        if (modelReadyScope !== scope || modelLoadingScope !== scope || modelList.length) {
+          modelReadyScope = null;
+          modelLoadingScope = scope;
+          modelList = [];
+        }
+        closeModelPicker();
+        paintModelInfo();
+        return false;
+      }
+      if (streaming) abortGeneration(false);
+      if (session.model) modelPreference = session.model;
+      modelScopeKey = scope;
+      modelReadyScope = null;
+      modelLoadingScope = scope;
+      modelList = [];
+      modelLimits = {};
+      modelLimitsKey = scope;
+      closeModelPicker();
+      setChatModel('', true);
+      return true;
+    }
+
+    function modelEntries(list) {
+      var names = [];
+      (list || []).forEach(function (item) {
+        var name = typeof item === 'string' ? item : item && (item.id || item.name);
+        var mode = typeof item === 'object' && item ? (item.mode || item.billing_mode) : '';
+        name = String(name || '').trim();
+        if (!name || isImageModel(name, mode) || names.indexOf(name) >= 0) return;
+        names.push(name);
+      });
+      return names;
+    }
+
+    function modelsReady() {
+      var key = activeKey();
+      var scope = scopeKeyFor(key);
+      return !!scope && scope === modelScopeKey && scope === modelReadyScope &&
+        modelLoadingScope === null && modelList.indexOf(session.model) >= 0;
+    }
+
+    function applyExternalModel() {
+      if (!global.S.useSelectedChatModel) return true;
+      var request = String(global.S.chatModel || '');
+      var key = activeKey();
+      var scope = scopeKeyFor(key);
+      if (!isCurrent() || !scope || scope !== modelScopeKey || scope !== modelReadyScope ||
+          modelLoadingScope !== null) return false;
+      global.S.useSelectedChatModel = false;
+      if (!request || isImageModel(request) || modelList.indexOf(request) < 0) {
+        global.S.chatModel = session.model;
+        U.toast('该模型不在当前令牌的可用范围内', 'err');
+        return false;
+      }
+      modelPreference = request;
+      setChatModel(request, true);
+      return true;
     }
 
     function onTestUpdated() {
@@ -585,7 +677,9 @@
     function paintInfo() {
       info.innerHTML = '';
       var key = activeKey();
-      info.appendChild(h('span', { class: 'nowrap' }, session.model || '未选择模型'));
+      var loading = modelLoadingScope === scopeKeyFor(key);
+      info.appendChild(h('span', { class: 'nowrap' },
+        session.model || (loading ? '正在读取模型…' : '无可用文本模型')));
       info.appendChild(h('span', null, '·'));
       info.appendChild(h('span', { class: 'nowrap' },
         key ? ('令牌 ' + (key.name || U.maskKey(key.key))) : '未选择令牌'));
@@ -600,6 +694,17 @@
         }, h('i', { style: { width: ratio + '%' } })));
       }
       paintEstimate();
+    }
+
+    function paintModelInfo() {
+      var key = activeKey();
+      var scope = scopeKeyFor(key);
+      var state = modelsReady() ? 'ready' :
+        modelLoadingScope === scope ? 'loading' : !key ? 'no-key' : 'empty';
+      modelChip.firstChild.textContent = session.model ||
+        (modelLoadingScope === scope ? '正在读取模型…' : !key ? '无可用令牌' : '无可用文本模型');
+      modelChip.setAttribute('data-model-state', state);
+      paintInfo();
     }
 
     function openEstimate() {
@@ -872,9 +977,7 @@
       }
       if (isImageModel(session.model)) {
         session.model = '';
-        modelChip.firstChild.textContent = '选择文本模型';
-        saveNow();
-        paintInfo();
+        setChatModel('', false);
         U.toast('图片生成请前往生图工作台', 'err');
         selectModel();
         return;
@@ -886,13 +989,19 @@
         selectModel();
         return;
       }
-      if (!activeKey()) {
+      var key = activeKey();
+      if (!key) {
         U.toast('请先创建并选择令牌', 'err');
         return;
       }
+      if (!modelsReady()) {
+        U.toast(modelLoadingScope ? '模型列表正在更新，请稍候' : '当前令牌没有可用文本模型', 'err');
+        return;
+      }
+      saveNow();
       var node = Store.appendUserNode(session, text, {
         model: session.model,
-        keyName: (activeKey() || {}).name || ''
+        keyName: key.name || ''
       });
       input.value = '';
       session.draft = '';
@@ -923,6 +1032,10 @@
             label: '保存并重新生成', kind: 'primary', onClick: function () {
               var value = draft.value.trim();
               if (!value) { U.toast('消息不能为空', 'err'); return false; }
+              if (!modelsReady()) {
+                U.toast(modelLoadingScope ? '模型列表正在更新，请稍候' : '当前令牌没有可用文本模型', 'err');
+                return false;
+              }
               var replacement = Store.normalizeMessage(Object.assign({}, message, {
                 id: Store.uid('m'),
                 content: value,
@@ -1024,6 +1137,11 @@
     function runCompletion(promptNode, forceNonStream, existingNode) {
       if (disposed || !isCurrent()) return;
       var key = activeKey();
+      if (!modelsReady()) {
+        U.toast(modelLoadingScope ? '模型列表正在更新，请稍候' : '当前令牌没有可用文本模型', 'err');
+        if (!modelList.length) selectModel();
+        return;
+      }
       if (!session.model) {
         U.toast('请先选择模型', 'err');
         selectModel();
@@ -1037,6 +1155,7 @@
         Store.appendAssistantNode(session, promptNode, { model: session.model });
       var message = Store.selected(node);
       if (!message) return;
+      var scope = scopeKeyFor(key);
       var run = { id: Store.uid('run'), seq: ++runSeq };
       currentRun = run;
       message.pending = true;
@@ -1059,7 +1178,8 @@
       var payload = buildPayload(promptNode || node, forceNonStream);
 
       function stillCurrent() {
-        return isCurrent() && currentRun === run && run.seq === runSeq;
+        return isCurrent() && currentRun === run && run.seq === runSeq &&
+          scope === modelScopeKey && scope === scopeKeyFor(activeKey());
       }
       function finish() {
         if (completed || !stillCurrent()) return;
@@ -1181,6 +1301,11 @@
 
     function regenerateNode(node, forceNonStream) {
       if (streaming || !node) return;
+      if (!modelsReady()) {
+        U.toast(modelLoadingScope ? '模型列表正在更新，请稍候' : '当前令牌没有可用文本模型', 'err');
+        if (!modelList.length) selectModel();
+        return;
+      }
       var index = session.nodes.indexOf(node);
       if (index < 0) return;
       var promptNode = null;
@@ -1247,13 +1372,30 @@
     }
 
     function selectModel() {
-      if (!modelList.length) {
+      var key = activeKey();
+      var scope = scopeKeyFor(key);
+      if (!scope) {
+        U.toast('请先创建并选择令牌', 'err');
+        return;
+      }
+      if (!modelsReady()) {
+        if (modelLoadingScope === scope) {
+          U.toast('正在读取当前令牌的模型', 'err');
+          return;
+        }
         loadModels(function () {
-          if (modelList.length) selectModel();
-          else U.toast('暂无可用模型', 'err');
+          if (modelsReady()) selectModel();
+          else {
+            var latest = activeKey();
+            if (!modelLoadingScope && modelReadyScope === scopeKeyFor(latest)) {
+              U.toast('当前令牌没有可用文本模型', 'err');
+            }
+          }
         });
         return;
       }
+      closeModelPicker();
+      var pickerScope = scope;
       var search = h('input', { class: 'input', placeholder: '搜索模型…', style: { marginBottom: '10px' } });
       var host = h('div', { class: 'chat-model-picker' });
       function paintList() {
@@ -1267,12 +1409,15 @@
           host.appendChild(h('button', {
             class: 'list-item', type: 'button',
             onclick: function () {
-              session.model = name;
-              global.S.chatModel = name;
-              saveNow();
-              modelChip.firstChild.textContent = name;
-              U.closeOverlay();
-              paintInfo();
+              if (pickerScope !== scopeKeyFor(activeKey()) || modelReadyScope !== pickerScope ||
+                  modelList.indexOf(name) < 0) {
+                U.toast('模型列表已更新，请重新选择', 'err');
+                closeModelPicker();
+                return;
+              }
+              modelPreference = name;
+              setChatModel(name, true);
+              closeModelPicker();
             }
           }, h('span', { class: 'li-icon', html: U.ic('sparkle', 16) }),
             h('div', { class: 'li-body' }, h('div', { class: 'li-title' }, name))));
@@ -1280,7 +1425,14 @@
       }
       search.addEventListener('input', paintList);
       paintList();
-      U.sheet({ title: '选择模型（' + modelList.length + '）', body: h('div', null, search, host) });
+      var picker = U.sheet({
+        title: '选择模型（' + modelList.length + '）',
+        body: h('div', null, search, host),
+        onClose: function () {
+          if (modelPicker === picker) modelPicker = null;
+        }
+      });
+      modelPicker = picker;
     }
 
     function selectKey() {
@@ -1294,8 +1446,9 @@
           class: 'list-item', type: 'button',
           onclick: function () {
             session.keyId = key.id;
-            saveNow();
+            beginModelScope(key);
             keyChip.firstChild.textContent = '令牌 · ' + (key.name || U.maskKey(key.key));
+            saveNow();
             U.closeOverlay();
             paintInfo();
             loadModels();
@@ -1310,61 +1463,67 @@
       U.sheet({ title: '选择令牌', body: host });
     }
 
-    function applyModelList(list) {
-      if (!isCurrent()) return;
-      modelList = list.filter(function (name) { return !!name && !isImageModel(name); });
-      if (!session.model || isImageModel(session.model)) {
-        session.model = modelList[0] || '';
-        global.S.chatModel = session.model;
-        modelChip.firstChild.textContent = session.model || '选择文本模型';
-        saveNow();
-      }
-      paintInfo();
+    function applyModelList(list, scope, run) {
+      if (!isCurrent() || run !== modelsRun || scope !== modelScopeKey ||
+          scope !== scopeKeyFor(activeKey())) return false;
+      var names = modelEntries(list);
+      var limits = {};
+      (list || []).forEach(function (item) {
+        if (!item || typeof item !== 'object') return;
+        var name = String(item.id || item.name || '');
+        var context = Number(pick(item, 'context_length', 'max_context_tokens', 'context_window'));
+        if (name && context > 0 && isFinite(context)) limits[name] = context;
+      });
+      var nextModel = '';
+      if (names.indexOf(modelPreference) >= 0) nextModel = modelPreference;
+      if (!nextModel && names.length) nextModel = names[0];
+
+      modelList = names;
+      modelLimits = limits;
+      modelLimitsKey = scope;
+      modelReadyScope = scope;
+      modelLoadingScope = null;
+      modelPreference = nextModel;
+      setChatModel(nextModel, true);
+      if (!applyExternalModel()) paintModelInfo();
+      return true;
     }
 
     function loadModels(callback) {
       var key = activeKey();
       var run = ++modelsRun;
-      var scopeKey = key ? String(key.id) + ':' + String(key.group_id || '') + ':' + key.key : '';
+      var scopeKey = scopeKeyFor(key);
+      var scopeChanged = beginModelScope(key);
+      modelLoadingScope = scopeKey;
+      if (!scopeChanged) {
+        modelList = [];
+        modelReadyScope = null;
+        closeModelPicker();
+      }
       if (modelLimitsKey !== scopeKey) {
         modelLimits = {};
         modelLimitsKey = scopeKey;
       }
+      if (scopeChanged || modelReadyScope !== scopeKey) {
+        modelChip.firstChild.textContent = key ? '正在读取模型…' : '请选择令牌';
+      }
+      paintModelInfo();
       paintEstimate();
-      function fallback() {
-        if (!isCurrent() || run !== modelsRun) return;
-        var names = [];
-        C.plazaModels(global.S.plaza).forEach(function (model) {
-          if (!isImageModel(model.name, model.mode) && names.indexOf(model.name) < 0) names.push(model.name);
-        });
-        applyModelList(names);
+      function finish(names) {
+        if (!applyModelList(names, scopeKey, run)) return false;
         if (callback) callback();
+        return true;
       }
       if (!key) {
-        fallback();
+        finish([]);
         return;
       }
       Api.modelsWithKey(key.key).then(function (data) {
-        if (!isCurrent() || run !== modelsRun) return;
         var items = Array.isArray(data) ? data : (data && (data.data || data.models)) || [];
-        var names = items.map(function (item) {
-          if (typeof item === 'string') return item;
-          var name = item && (item.id || item.name);
-          return name && !isImageModel(name, item.mode || item.billing_mode) ? name : '';
-        }).filter(Boolean);
-        modelLimits = {};
-        items.forEach(function (item) {
-          if (!item || typeof item !== 'object') return;
-          var context = Number(pick(item, 'context_length', 'max_context_tokens', 'context_window'));
-          if (context > 0 && isFinite(context)) modelLimits[item.id || item.name] = context;
-        });
-        if (!names.length) {
-          fallback();
-          return;
-        }
-        applyModelList(names);
-        if (callback) callback();
-      }).catch(fallback);
+        finish(items);
+      }).catch(function (error) {
+        if (finish([])) U.toast('无法读取当前令牌的可用模型：' + prettyErr(error), 'err');
+      });
     }
 
     function openSettings() {
@@ -1686,20 +1845,25 @@
       var hadKeys = keys.length > 0;
       keys = Array.isArray(items) ? items : [];
       global.S.keys = keys;
+      var previousKeyId = session.keyId;
       var key = activeKey();
       if (key) {
-        if (!session.keyId) {
+        if (String(session.keyId || '') !== String(key.id || '')) {
           session.keyId = key.id;
-          saveSoon();
         }
         keyChip.firstChild.textContent = '令牌 · ' + (key.name || U.maskKey(key.key));
       } else {
+        session.keyId = 0;
         keyChip.firstChild.textContent = '无可用令牌';
+      }
+      if (String(previousKeyId || '') !== String((key && key.id) || '')) {
+        beginModelScope(key);
+        saveSoon();
       }
       if (hadKeys !== (keys.length > 0) && !session.nodes.length) paint();
       paintInfo();
       loadModels(function () {
-        if (session.model && !isImageModel(session.model)) paintInfo();
+        if (!applyExternalModel()) paintModelInfo();
       });
     }
 
@@ -1733,12 +1897,14 @@
     function onActivate() {
       if (!isCurrent()) return;
       onTestUpdated();
-      if (global.S.useSelectedChatModel && global.S.chatModel) {
-        session.model = global.S.chatModel;
-        global.S.useSelectedChatModel = false;
-        modelChip.firstChild.textContent = session.model;
-        saveSoon();
-        paintInfo();
+      if (!applyExternalModel() && global.S.useSelectedChatModel) {
+        var key = activeKey();
+        var scope = scopeKeyFor(key);
+        if (scope && modelLoadingScope !== scope) {
+          loadModels(function () {
+            if (!applyExternalModel()) paintModelInfo();
+          });
+        }
       }
     }
     function onDispose() {
@@ -1761,7 +1927,7 @@
 
     if (session.model) global.S.chatModel = session.model;
     onTestUpdated();
-    modelChip.firstChild.textContent = session.model || '选择模型';
+    paintModelInfo();
     autoGrow();
     paint();
     Api.keys(1, 100).then(function (data) {
