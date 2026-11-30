@@ -103,6 +103,8 @@ await page.route('**/__proxy/**', async route => {
         assert.match(text, /name="_canvas_endpoint"\r\n\r\n\/images\/edits/);
         assert.match(text, /name="model"\r\n\r\ngpt-image-2.6/);
         assert.match(text, /name="n"\r\n\r\n1/);
+        assert.match(text, /name="size"\r\n\r\n1820x1024/);
+        assert.match(text, /name="quality"\r\n\r\nhigh/);
         assert.match(text, /name="image"; filename="[^"]+"/);
         assert.match(text, /name="_canvas_task_id"\r\n\r\npp-/);
         const task = {
@@ -122,7 +124,8 @@ await page.route('**/__proxy/**', async route => {
       assert.equal(payload.channelId, 'channel-test');
       assert.equal(payload.request.model, 'gpt-image-2.6');
       assert.equal(payload.request.n, 1);
-      assert.equal(payload.request.size, '1024x1024');
+      assert.equal(payload.request.size, '1820x1024');
+      assert.equal(payload.request.quality, 'high');
       assert.equal(payload.nodeId, '');
       assert.ok(payload.clientTaskId.startsWith('pp-'));
       requests.push({ path, headers: request.headers(), payload });
@@ -144,23 +147,29 @@ await page.route('**/__proxy/**', async route => {
 
 try {
   await page.goto(base + '/#/image');
-  await page.locator('.image-page').waitFor();
-  await page.locator('.image-generate').waitFor();
+  await page.locator('.chat-composer').waitFor();
+  await page.getByRole('button', { name: '生图', exact: true }).click();
+  await page.locator('.chat-image-count-button').waitFor();
   assert.equal(await page.locator('iframe').count(), 0);
   assert.equal(await page.evaluate(() => location.hostname), '127.0.0.1');
-  assert.equal(await page.locator('.image-page .model-tabs button.active').innerText(), '生图');
-  assert.equal(await page.locator('.image-gallery, .image-empty').count(), 1);
+  assert.equal(await page.evaluate(() => location.hash), '#/chat');
+  assert.equal(await page.locator('.image-page').count(), 0);
 
-  await page.getByRole('button', { name: '生成数量', exact: true }).click();
-  await page.getByRole('button', { name: '生成 2 张' }).click();
-  await page.locator('.image-prompt').fill('雨夜霓虹下的未来城市');
-  await page.locator('.image-generate').click();
-  await page.waitForFunction(() => document.querySelectorAll('.image-card').length === 2);
+  await page.locator('.chat-image-settings-button').click();
+  await page.locator('.chat-image-choice').last().click();
+  await page.locator('.chat-image-quality-choice').last().click();
+  await page.evaluate(() => U.closeOverlay());
+
+  await page.locator('.chat-image-count-button').click();
+  await page.locator('.chat-image-count-choice').nth(1).click();
+  await page.locator('.composer textarea').fill('雨夜霓虹下的未来城市');
+  await page.locator('.send-btn').click();
+  await page.waitForFunction(() => document.querySelectorAll('.chat-image-result').length === 2);
   assert.equal(requests.filter(item => item.payload).length, 2);
 
   completeOnPoll = true;
-  await page.waitForFunction(() => document.querySelectorAll('.image-card-visual.has-image').length === 2);
-  await page.locator('.image-card').first().click();
+  await page.waitForFunction(() => document.querySelectorAll('.chat-image-result img').length === 2);
+  await page.locator('.chat-image-result img').first().click();
   const viewer = page.locator('.sheet').filter({ hasText: '生成结果' });
   await viewer.waitFor();
   assert.match(await viewer.innerText(), /保存[\s\S]*分享[\s\S]*复制提示词/);
@@ -172,21 +181,33 @@ try {
   await page.waitForFunction(() => !!window.__sharedImage);
   assert.match(await page.evaluate(() => String(window.__sharedImage.url)), /^data:image\/png;base64,/);
   assert.deepEqual(await page.evaluate(() => JSON.parse(window.__sharedImage.headers)), {});
-  await page.evaluate(() => window.__ppBack());
+  await page.evaluate(() => U.closeOverlay());
 
-  await page.locator('.image-prompt').fill('参考图改成水彩风格');
+  await page.locator('.chat-image-tool[aria-label="添加参考图"]').click();
   await page.locator('input[type=file]').setInputFiles({
     name: 'reference.png',
     mimeType: 'image/png',
     buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XK0WAAAAAElFTkSuQmCC', 'base64')
   });
-  await page.locator('.image-reference').waitFor();
-  await page.getByRole('button', { name: '生成数量', exact: true }).click();
-  await page.getByRole('button', { name: '生成 1 张' }).click();
-  await page.locator('.image-generate').click();
-  await page.waitForFunction(() => document.querySelectorAll('.image-card').length === 3);
+  await page.locator('.chat-image-reference').waitFor();
+  await page.locator('.chat-image-count-button').click();
+  await page.locator('.chat-image-count-choice').first().click();
+  await page.locator('.composer textarea').fill('参考图改成水彩风格');
+  await page.locator('.send-btn').click();
+  const referenceDeadline = Date.now() + 10000;
+  while (requests.length < 3 && Date.now() < referenceDeadline) await page.waitForTimeout(50);
+  assert.equal(requests.length, 5, JSON.stringify(requests.map(item => ({ path: item.path, payload: item.payload, body: !!item.body }))));
+  assert.equal(requests.filter(item => item.payload).length, 2);
   assert.ok(requests.some(item => item.body && item.body.toString('utf8').includes('name="image"')));
-  assert.equal(await page.locator('.image-card').count(), 3, 'client and server ids must merge without duplicate cards');
+  assert.equal(await page.locator('.chat-image-result').count(), 3, 'multiple image tasks stay in one conversation reply');
+
+  await page.locator('.chat-image-prompts-button').click();
+  await page.locator('.chat-image-prompt').first().waitFor();
+  assert.equal(await page.locator('.chat-image-prompt').count(), 2);
+  await page.locator('.chat-image-prompt').first().click();
+  assert.equal(await page.locator('.composer textarea').inputValue(), '一张有电影质感的雨夜海报');
+  await page.locator('.chat-mode-choice').first().click();
+  assert.equal(await page.locator('.chat-image-count-button').isVisible(), false);
 
   for (const width of [320, 375, 390, 430, 768]) {
     await page.setViewportSize({ width, height: 844 });
@@ -203,7 +224,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
   await page.evaluate(() => AppTheme.set('ocean', true));
   assert.deepEqual(errors, []);
-  console.log('Image generation: native route, text/edit payloads, polling, dedupe, save, themes and responsive layout passed');
+  console.log('Chat image studio: Canvas auth, task polling, multiple results, reference edits, prompts, save/share and responsive layout passed');
 } finally {
   await context.close();
   await browser.close();

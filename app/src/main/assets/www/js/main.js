@@ -51,7 +51,6 @@
     '/plaza': { title: '模型广场', tab: 'plaza', render: function () { return C.renderPlaza(); } },
     '/rankings': { title: '平台数据', tab: 'plaza', render: function () { return global.PagesRankings.render(); } },
     '/channel-status': { title: '渠道状态', tab: 'plaza', render: function () { return global.PagesChannel.render(); } },
-    '/image': { title: '生图', tab: 'plaza', render: function () { return global.PagesImage.render(); } },
     '/chat': { title: '对话', tab: 'chat', render: function () { return global.PagesChat.renderChat(); }, full: true },
     '/keys': { title: '我的令牌', tab: 'keys', render: function () { return global.PagesUser.renderKeys(); } },
     '/usage': { title: '用量明细', tab: 'me', render: function () { return global.PagesUser.renderUsage(); } },
@@ -394,6 +393,12 @@
   function renderRoute(force) {
     force = force === true;
     var r = parseHash();
+    if (r.path === '/image') {
+      S.chatImageMode = true;
+      r.path = '/chat';
+      r.param = '';
+      try { history.replaceState(history.state, '', location.pathname + location.search + '#/chat'); } catch (e) {}
+    }
     var def = ROUTES[r.path];
     if (!def) { def = ROUTES['/home']; r.path = '/home'; }
     var routeKey = r.path + (r.path === '/announcements' && r.param ? '/' + r.param : '');
@@ -438,7 +443,7 @@
     }
     if (force && pageCache[r.path]) disposePage(pageCache[r.path]);
 
-    if (currentPath === '/chat' && r.path !== '/chat') {
+    if ((currentPath === '/chat' || currentPath === '/image') && r.path !== '/chat' && r.path !== '/image') {
       document.body.classList.remove('chat-mode');
     }
     currentPath = r.path;
@@ -478,6 +483,10 @@
     go: function (path, replace) {
       if (!path) path = '#/home';
       if (path.charAt(0) !== '#') path = '#' + path;
+      if (path === '#/image') {
+        S.chatImageMode = true;
+        path = '#/chat';
+      }
       if (replace) {
         location.replace(path);
         renderRoute(true);
