@@ -90,10 +90,10 @@ try {
   assert.equal(await page.getByRole('searchbox', { name: '搜索渠道' }).inputValue(), '预加载模型');
   assert.ok(calls.status >= initialCalls.status, 'channel cache must keep the loaded status view');
 
-  await page.getByRole('button', { name: '对话', exact: true }).click();
+  await page.locator('.tabbar .tab[data-tab="chat"]').click();
   await page.locator('.composer textarea').fill('保留的对话草稿');
   await page.getByRole('button', { name: '首页', exact: true }).click();
-  await page.getByRole('button', { name: '对话', exact: true }).click();
+  await page.locator('.tabbar .tab[data-tab="chat"]').click();
   assert.equal(await page.locator('.composer textarea').inputValue(), '保留的对话草稿');
   const toolbarIcons = await page.locator('.chat-toolbar .tool-btn').evaluateAll(items => items.map(item => {
     const box = item.getBoundingClientRect();

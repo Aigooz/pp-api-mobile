@@ -29,7 +29,7 @@
   }
   function messageText(message) {
     if (!message) return '';
-    return textOfContent(message.content) || message.image || '';
+    return textOfContent(message.content) || message.imagePrompt || message.image || '';
   }
   function messageRole(message) {
     if (message && (message.role === 'user' || message.role === 'assistant' || message.role === 'system')) return message.role;
@@ -62,6 +62,17 @@
     };
   }
 
+  function normalizeImageSettings(raw) {
+    var old = raw || {};
+    var sizes = ['1024x1024', '1024x1365', '1024x1820', '1365x1024', '1820x1024'];
+    var qualities = ['auto', 'low', 'medium', 'high'];
+    return {
+      size: sizes.indexOf(String(old.size || '')) >= 0 ? String(old.size) : '1024x1024',
+      quality: qualities.indexOf(String(old.quality || '')) >= 0 ? String(old.quality) : 'auto',
+      count: Math.max(1, Math.min(4, Math.floor(Number(old.count) || 1)))
+    };
+  }
+
   function normalizeMessage(raw, fallbackRole) {
     if (!raw || typeof raw !== 'object') return null;
     var role = messageRole(raw.role ? raw : { role: fallbackRole });
@@ -76,7 +87,24 @@
       pending: !!raw.pending,
       stopped: !!raw.stopped,
       favorite: !!raw.favorite,
+      imageUrls: Array.isArray(raw.imageUrls) ? raw.imageUrls.filter(Boolean).map(String).slice(0, 8) : [],
+      imageTaskIds: Array.isArray(raw.imageTaskIds) ? raw.imageTaskIds.filter(Boolean).map(String).slice(0, 8) : [],
+      imageResults: Array.isArray(raw.imageResults) ? raw.imageResults.slice(0, 4).map(function (item) {
+        return {
+          taskId: String(item && item.taskId || ''),
+          clientTaskId: String(item && item.clientTaskId || ''),
+          url: String(item && item.url || ''),
+          status: String(item && item.status || 'queued'),
+          error: String(item && item.error || '')
+        };
+      }) : [],
+      imagePrompt: String(raw.imagePrompt || ''),
+      imageSource: String(raw.imageSource || ''),
+      imageSize: String(raw.imageSize || ''),
+      imageQuality: String(raw.imageQuality || ''),
+      imageCount: Math.max(0, Math.min(4, Math.floor(Number(raw.imageCount) || 0))),
       model: String(raw.model || ''),
+      imageModel: String(raw.imageModel || ''),
       keyName: String(raw.keyName || ''),
       usage: raw.usage && typeof raw.usage === 'object' ? clone(raw.usage) : null,
       createdAt: Number(raw.createdAt) || now(),
@@ -143,7 +171,10 @@
       title: String(session.title || '新对话'),
       nodes: nodes,
       model: String(session.model || model || ''),
+      imageModel: String(session.imageModel || ''),
       keyId: session.keyId || keyId || 0,
+      composerMode: session.composerMode === 'image' ? 'image' : 'chat',
+      imageSettings: normalizeImageSettings(session.imageSettings),
       pinned: !!session.pinned,
       favorite: !!session.favorite,
       draft: String(session.draft || ''),
@@ -188,7 +219,10 @@
           title: session.title,
           nodes: session.nodes,
           model: session.model,
+          imageModel: session.imageModel,
           keyId: session.keyId,
+          composerMode: session.composerMode === 'image' ? 'image' : 'chat',
+          imageSettings: normalizeImageSettings(session.imageSettings),
           pinned: !!session.pinned,
           favorite: !!session.favorite,
           draft: String(session.draft || ''),

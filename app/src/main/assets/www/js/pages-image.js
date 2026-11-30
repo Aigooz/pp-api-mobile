@@ -197,19 +197,19 @@
     }, U.el('span', { html: U.ic(opts.icon, 17) }), U.el('span', null, opts.label));
   }
 
-  function openResult(task, source, onDelete) {
+  function openResult(task, source, onDelete, initialIndex) {
     var urls = imageUrls(task);
     if (!urls.length && task && task.dataUrl) urls = [task.dataUrl];
     if (!urls.length) {
       U.toast('这张图片暂时无法读取', 'err');
       return;
     }
-    var current = 0;
+    var current = Math.max(0, Math.min(urls.length - 1, Number(initialIndex) || 0));
     var image = U.el('img', {
       class: 'image-viewer-img', alt: '生成结果', src: imageSrc(urls[0]),
       referrerpolicy: 'no-referrer'
     });
-    var counter = U.el('span', { class: 'image-viewer-counter' }, urls.length > 1 ? '1 / ' + urls.length : '');
+    var counter = U.el('span', { class: 'image-viewer-counter' }, urls.length > 1 ? (current + 1) + ' / ' + urls.length : '');
     var details = U.el('div', { class: 'image-viewer-details' },
       U.el('p', null, taskPrompt(task)),
       U.el('small', null,
@@ -368,6 +368,39 @@
       type: mime,
       size: Number(file.size) || 0
     };
+  }
+
+  function createCanvasTask(options) {
+    options = options || {};
+    var prompt = safeText(options.prompt);
+    var model = safeText(options.model) || FALLBACK_MODEL;
+    var size = safeText(options.size) || '1024x1024';
+    var quality = safeText(options.quality) || 'auto';
+    var clientTaskId = safeText(options.clientTaskId) ||
+      'pp-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+    var channelId = safeText(options.channelId || channelOf(options.config) && channelOf(options.config).id);
+    var payload = {
+      endpoint: options.reference ? '/images/edits' : '/images/generations',
+      nodeId: '', source: 'canvas', sourceId: '', clientTaskId: clientTaskId,
+      prompt: prompt, channelId: channelId,
+      request: { model: model, prompt: prompt, n: 1, size: size }
+    };
+    if (quality && quality !== 'auto') payload.request.quality = quality;
+    var task = options.reference ? global.Api.canvasEdit(options.jwt, payload, options.reference) :
+      global.Api.canvasCreateTask(options.jwt, payload);
+    return task.then(function (result) {
+      return Object.assign({}, result || {}, {
+        clientTaskId: clientTaskId,
+        id: result && taskId(result) || clientTaskId,
+        prompt: result && result.prompt || prompt,
+        model: result && result.model || model,
+        status: result && result.status || 'queued'
+      });
+    });
+  }
+
+  function openChatResult(task, initialIndex) {
+    openResult(task, null, null, initialIndex);
   }
 
   function saveResult(url, task) {
@@ -1045,5 +1078,19 @@
     return page;
   }
 
-  global.PagesImage = { render: render, imageUrls: imageUrls, statusOf: statusOf, modelOf: configModel };
+  global.PagesImage = {
+    render: render,
+    imageUrls: imageUrls,
+    imageSrc: imageSrc,
+    statusOf: statusOf,
+    taskId: taskId,
+    modelOf: configModel,
+    sizes: SIZES.slice(),
+    channelOf: channelOf,
+    validateReference: validateReference,
+    pickNativeImage: pickNativeImage,
+    createTask: createCanvasTask,
+    openResult: openChatResult,
+    errorMessage: errorMessage
+  };
 })(window);
