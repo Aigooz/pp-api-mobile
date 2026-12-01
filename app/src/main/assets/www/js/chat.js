@@ -1843,10 +1843,14 @@
     function updateKeys(items) {
       if (!isCurrent()) return;
       var hadKeys = keys.length > 0;
+      var previousKey = activeKey();
+      var previousScope = scopeKeyFor(previousKey);
       keys = Array.isArray(items) ? items : [];
       global.S.keys = keys;
       var previousKeyId = session.keyId;
       var key = activeKey();
+      var currentScope = scopeKeyFor(key);
+      var scopeChanged = previousScope !== currentScope;
       if (key) {
         if (String(session.keyId || '') !== String(key.id || '')) {
           session.keyId = key.id;
@@ -1862,6 +1866,14 @@
       }
       if (hadKeys !== (keys.length > 0) && !session.nodes.length) paint();
       paintInfo();
+      var modelsForScopeReady = currentScope && currentScope === modelScopeKey &&
+        currentScope === modelReadyScope && modelLoadingScope === null;
+      var modelsForScopeLoading = currentScope && currentScope === modelScopeKey &&
+        modelLoadingScope === currentScope;
+      if (!scopeChanged && (modelsForScopeReady || modelsForScopeLoading)) {
+        if (!applyExternalModel()) paintModelInfo();
+        return;
+      }
       loadModels(function () {
         if (!applyExternalModel()) paintModelInfo();
       });

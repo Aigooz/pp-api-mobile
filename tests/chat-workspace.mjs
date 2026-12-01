@@ -250,6 +250,10 @@ async function selectModel(page, name) {
     await chip.click();
     await page.locator('.chat-model-picker').waitFor();
   }
+  await page.waitForFunction(() => {
+    const sheet = document.querySelector('.sheet');
+    return !!sheet && sheet.getAnimations().every(animation => animation.playState !== 'running');
+  });
   await page.locator('.chat-model-picker .list-item').filter({ hasText: name }).first().click();
   await page.locator('.chat-model-picker').waitFor({ state: 'detached' });
 }
