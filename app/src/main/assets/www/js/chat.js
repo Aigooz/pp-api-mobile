@@ -1851,6 +1851,8 @@
       var key = activeKey();
       var currentScope = scopeKeyFor(key);
       var scopeChanged = previousScope !== currentScope;
+      var modelScopeAlreadyActive = currentScope && currentScope === modelScopeKey &&
+        (currentScope === modelReadyScope || currentScope === modelLoadingScope);
       if (key) {
         if (String(session.keyId || '') !== String(key.id || '')) {
           session.keyId = key.id;
@@ -1866,11 +1868,7 @@
       }
       if (hadKeys !== (keys.length > 0) && !session.nodes.length) paint();
       paintInfo();
-      var modelsForScopeReady = currentScope && currentScope === modelScopeKey &&
-        currentScope === modelReadyScope && modelLoadingScope === null;
-      var modelsForScopeLoading = currentScope && currentScope === modelScopeKey &&
-        modelLoadingScope === currentScope;
-      if (!scopeChanged && (modelsForScopeReady || modelsForScopeLoading)) {
+      if (!scopeChanged && modelScopeAlreadyActive) {
         if (!applyExternalModel()) paintModelInfo();
         return;
       }
