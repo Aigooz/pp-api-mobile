@@ -644,6 +644,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandler, URLSessionDataDelega
                 || url.path == "/api/prompts"
                 || url.path == "/api/auth/me"
                 || url.path == "/sso/api"
+                || url.path == "/api/v1/user-config"
                 || url.path.hasPrefix("/api/v1/canvas/image-tasks")
         }
         return false

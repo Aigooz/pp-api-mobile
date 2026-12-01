@@ -25,6 +25,7 @@
   var FALLBACK_MODEL = PREFERRED_IMAGE_MODEL;
   var IMAGE_MODEL_RE = /(gpt-image|dall-?e|flux|seedream|imagen|wanx|qwen-image|nano-banana|midjourney|ideogram|recraft)/i;
   var IMAGE_GROUP_RE = /(图创|图像|绘图|生图|image|canvas|gpt-image)/i;
+  var WORKFLOW_PROTOCOLS = ['comfyui', 'runninghub'];
   var TERMINAL = ['completed', 'complete', 'done', 'succeeded', 'success'];
   var FAILED = ['failed', 'error', 'cancelled', 'canceled'];
   var PENDING = ['queued', 'pending', 'submitted', 'starting'];
@@ -135,6 +136,83 @@
     return data.modelChannel || data.model_channel || {};
   }
 
+  function isWorkflowProtocol(protocol) {
+    return WORKFLOW_PROTOCOLS.indexOf(safeText(protocol).toLowerCase()) >= 0;
+  }
+
+  function userModelConfigOf(userConfig) {
+    var data = configDataOf(userConfig);
+    var nested = data.config || {};
+    var modelConfig = data.modelConfig || data.model_config ||
+      nested.modelConfig || nested.model_config || {};
+    if (modelConfig && typeof modelConfig === 'object' &&
+        (modelConfig.localChannels || modelConfig.local_channels || modelConfig.channelMode || modelConfig.channel_mode)) {
+      return modelConfig;
+    }
+    if (data.localChannels || data.local_channels || data.channelMode || data.channel_mode) return data;
+    return modelConfig && typeof modelConfig === 'object' ? modelConfig : {};
+  }
+
+  function accountChannelsOf(userConfig) {
+    var modelConfig = userModelConfigOf(userConfig);
+    var raw = listOf(modelConfig.localChannels || modelConfig.local_channels);
+    var channels = raw.map(function (channel, index) {
+      if (!channel || typeof channel !== 'object') return null;
+      // The Canvas client also normalizes legacy IDs. Never retain API keys or
+      // other credentials returned by the account config.
+      return {
+        id: safeText(channel.id || channel.channelId || channel.channel_id) || 'local-' + (index + 1),
+        name: safeText(channel.name || channel.title) || '本地渠道 ' + (index + 1),
+        remark: safeText(channel.remark || channel.description),
+        protocol: safeText(channel.protocol) || 'openai',
+        baseUrl: safeText(channel.baseUrl || channel.base_url),
+        enabled: channel.enabled,
+        disabled: channel.disabled,
+        models: modelNames(channel.models || channel.availableModels || channel.imageModels),
+        modelCapabilities: channel.modelCapabilities || channel.model_capabilities || {},
+        channelMode: 'local'
+      };
+    }).filter(Boolean);
+    if (!raw.length && (modelConfig.baseUrl || modelConfig.base_url ||
+        modelNames(modelConfig.models || modelConfig.imageModels).length)) {
+      channels.push({
+        id: 'local-default',
+        name: '本地直连',
+        protocol: 'openai',
+        baseUrl: safeText(modelConfig.baseUrl || modelConfig.base_url),
+        models: modelNames(modelConfig.models || modelConfig.imageModels),
+        modelCapabilities: modelConfig.modelCapabilities || modelConfig.model_capabilities || {},
+        channelMode: 'local'
+      });
+    }
+    return channels.filter(function (channel) { return !isWorkflowProtocol(channel.protocol); });
+  }
+
+  function canvasUserOf(identity) {
+    var data = configDataOf(identity);
+    if (data.user && typeof data.user === 'object') return data.user;
+    return data && typeof data === 'object' ? data : {};
+  }
+
+  function allowRemoteChannels(config, identity) {
+    var channelConfig = modelChannelOf(config);
+    var user = canvasUserOf(identity);
+    return safeText(user.role).toLowerCase() === 'admin' ||
+      channelConfig.allowUserRemoteChannel === true ||
+      channelConfig.allow_user_remote_channel === true;
+  }
+
+  function accountChannelMode(config, identity, userConfig) {
+    if (!allowRemoteChannels(config, identity)) return 'local';
+    var channelConfig = modelChannelOf(config);
+    var allowCustom = channelConfig.allowCustomChannel === true ||
+      channelConfig.allow_custom_channel === true;
+    if (!allowCustom) return 'remote';
+    var modelConfig = userModelConfigOf(userConfig);
+    var preferred = safeText(modelConfig.channelMode || modelConfig.channel_mode).toLowerCase();
+    return preferred === 'local' ? 'local' : 'remote';
+  }
+
   function listOf(value) {
     if (Array.isArray(value)) return value;
     if (value && Array.isArray(value.items)) return value.items;
@@ -176,7 +254,33 @@
   }
 
   function channelModels(channel) {
-    return modelNames(channel && (channel.models || channel.availableModels || channel.imageModels));
+    var models = modelNames(channel && (channel.models || channel.availableModels || channel.imageModels));
+    var capabilities = channel && (channel.modelCapabilities || channel.model_capabilities);
+    if (capabilities && typeof capabilities === 'object' && !Array.isArray(capabilities)) {
+      models = uniqueText(models.concat(Object.keys(capabilities)));
+    }
+    return models;
+  }
+
+  function imageCapabilityOf(channel, model) {
+    var capabilities = channel && (channel.modelCapabilities || channel.model_capabilities);
+    if (!capabilities || typeof capabilities !== 'object' || Array.isArray(capabilities) ||
+        !Object.prototype.hasOwnProperty.call(capabilities, model)) return null;
+    return capabilities[model];
+  }
+
+  function isImageCapability(value) {
+    if (Array.isArray(value)) return value.some(isImageCapability);
+    if (value && typeof value === 'object') {
+      value = value.capability || value.type || value.mode || '';
+    }
+    return /^image(?:$|[-_\s])/i.test(safeText(value));
+  }
+
+  function isChannelImageModel(channel, model) {
+    var capability = imageCapabilityOf(channel, model);
+    if (capability !== null) return isImageCapability(capability);
+    return isImageModel(model);
   }
 
   function isChannelEnabled(channel) {
@@ -187,8 +291,11 @@
 
   function isImageChannel(channel) {
     if (!channel) return false;
+    if (isWorkflowProtocol(channel.protocol)) return false;
     if (IMAGE_GROUP_RE.test(safeText(channel.name || channel.remark))) return true;
-    return channelModels(channel).some(isImageModel);
+    return channelModels(channel).some(function (model) {
+      return isChannelImageModel(channel, model);
+    });
   }
 
   function plazaGroups(plaza) {
@@ -205,7 +312,9 @@
 
   function channelSupports(channel, model) {
     var models = channelModels(channel);
-    if (models.length) return models.some(function (name) { return sameText(name, model); });
+    if (models.length) return models.some(function (name) {
+      return sameText(name, model) && isChannelImageModel(channel, name);
+    });
     return isImageChannel(channel);
   }
 
@@ -215,6 +324,7 @@
     }).sort(function (left, right) {
       function score(channel) {
         var value = 0;
+        if (channel.channelMode === 'local') value += 240;
         if (sameText(channel.name, PREFERRED_IMAGE_GROUP)) value += 120;
         if (sameText(channel.name, groupName)) value += 80;
         if (channelModels(channel).some(function (name) { return sameText(name, model); })) value += 40;
@@ -225,12 +335,19 @@
     })[0] || null;
   }
 
-  function resolveImageTarget(config, plaza) {
-    var data = configDataOf(config);
+  function resolveImageTarget(config, plaza, options) {
+    options = options || {};
     var channelConfig = modelChannelOf(config);
-    var channels = listOf(channelConfig.channels).filter(function (channel) {
-      return channel && safeText(channel.id) && isChannelEnabled(channel);
+    var publicChannels = listOf(channelConfig.channels).map(function (channel) {
+      return Object.assign({}, channel || {}, { channelMode: 'remote' });
+    }).filter(function (channel) { return !isWorkflowProtocol(channel.protocol); });
+    var localChannels = Array.isArray(options.localChannels) ? options.localChannels : [];
+    var channels = (options.allowRemote === true ? publicChannels : localChannels).filter(function (channel) {
+      return channel && safeText(channel.id) && isChannelEnabled(channel) &&
+        !isWorkflowProtocol(channel.protocol);
     });
+    var preferredModel = safeText(options.preferredModel);
+    var preferredChannelId = safeText(options.preferredChannelId);
     var availableModels = modelNames(channelConfig.availableModels);
     var defaultModels = modelNames([
       channelConfig.defaultImageModel, channelConfig.default_image_model,
@@ -243,11 +360,13 @@
     function addCandidate(group, model, channel) {
       if (!channel || !model) return;
       var groupName = safeText(group && group.name) || safeText(channel.name) || PREFERRED_IMAGE_GROUP;
-      var key = [safeText(channel.id), groupName.toLowerCase(), model.toLowerCase()].join(':');
+      var key = [safeText(channel.channelMode), safeText(channel.id), groupName.toLowerCase(), model.toLowerCase()].join(':');
       if (candidateKeys[key]) return;
       candidateKeys[key] = true;
       var score = 0;
-      if (sameText(model, PREFERRED_IMAGE_MODEL)) score += 1000;
+      if (sameText(model, preferredModel)) score += 2200;
+      if (sameText(model, PREFERRED_IMAGE_MODEL)) score += preferredModel ? 500 : 1000;
+      if (sameText(channel.id, preferredChannelId)) score += 1000;
       if (sameText(groupName, PREFERRED_IMAGE_GROUP)) score += 500;
       if (isImageModel(model)) score += 100;
       if (isImageGroup(group)) score += 40;
@@ -262,6 +381,7 @@
         groupId: safeText(group && group.id),
         channelId: safeText(channel.id),
         channelName: safeText(channel.name) || safeText(groupName),
+        channelMode: channel.channelMode === 'remote' ? 'remote' : 'local',
         channel: channel,
         group: group || null,
         score: score
@@ -284,7 +404,8 @@
         names = uniqueText([PREFERRED_IMAGE_MODEL].concat(defaultModels, availableModels));
       }
       names.filter(function (name) {
-        return isImageModel(name) || defaultModels.some(function (item) { return sameText(item, name); }) ||
+        return isChannelImageModel(channel, name) ||
+          defaultModels.some(function (item) { return sameText(item, name); }) ||
           availableModels.some(function (item) { return sameText(item, name); });
       }).forEach(function (name) {
         var group = groups.filter(function (item) {
@@ -304,7 +425,7 @@
   }
 
   function configModel(config) {
-    var target = resolveImageTarget(config, null);
+    var target = resolveImageTarget(config, null, { allowRemote: true });
     if (target) return target.model;
     var data = configDataOf(config);
     var channel = data.modelChannel || data.model_channel || {};
@@ -314,7 +435,7 @@
   }
 
   function channelOf(config) {
-    var target = resolveImageTarget(config, null);
+    var target = resolveImageTarget(config, null, { allowRemote: true });
     return target && target.channel || null;
   }
 
@@ -560,7 +681,10 @@
   function createCanvasTask(options) {
     options = options || {};
     var prompt = safeText(options.prompt);
-    var target = options.target || resolveImageTarget(options.config, options.plaza);
+    var target = options.target || resolveImageTarget(options.config, options.plaza, {
+      localChannels: options.localChannels,
+      allowRemote: options.allowRemote === true
+    });
     var model = safeText(options.model) || target && target.model;
     var size = safeText(options.size) || '1024x1024';
     var quality = safeText(options.quality) || 'auto';
@@ -575,8 +699,9 @@
       request: { model: model, prompt: prompt, n: 1, size: size }
     };
     if (quality && quality !== 'auto') payload.request.quality = quality;
-    var task = options.reference ? global.Api.canvasEdit(options.jwt, payload, options.reference) :
-      global.Api.canvasCreateTask(options.jwt, payload);
+    var task = options.reference
+      ? global.Api.canvasEdit(options.jwt, payload, options.reference, channelId, target.channelMode)
+      : global.Api.canvasCreateTask(options.jwt, payload, channelId, target.channelMode);
     return task.then(function (result) {
       return Object.assign({}, result || {}, {
         clientTaskId: clientTaskId,
@@ -628,6 +753,8 @@
     var model = '';
     var configData = null;
     var plazaData = null;
+    var accountChannels = [];
+    var remoteChannelsAllowed = false;
     var settingsKey = 'image_settings:' + (global.Api.AUTH.currentId() || 'guest');
     var savedSettings = U.store.get(settingsKey, {});
     var size = SIZES.filter(function (item) { return item.key === savedSettings.size; })[0] || SIZES[0];
@@ -949,7 +1076,7 @@
       var generation = pageGeneration;
       state.history = 'loading';
       paintHistory();
-      return global.Api.canvasTasks(jwt, target.channelId).then(function (tasks) {
+      return global.Api.canvasTasks(jwt, target.channelId, target.channelMode).then(function (tasks) {
         if (disposed || generation !== pageGeneration) return;
         state.tasks = mergeTasks(tasks);
         state.history = 'ready';
@@ -1032,7 +1159,7 @@
         return;
       }
       global.App.canvasSession().then(function (jwt) {
-        return global.Api.canvasDeleteTask(jwt, id, target.channelId);
+        return global.Api.canvasDeleteTask(jwt, id, target.channelId, target.channelMode);
       }).then(removeLocal)
         .catch(function (error) { U.toast(errorMessage(error), 'err'); });
     }
@@ -1050,7 +1177,8 @@
     function poll(jwt, ids) {
       if (disposed || pollInFlight) return;
       pollInFlight = true;
-      global.Api.canvasTaskStatus(jwt, ids, target && target.channelId).then(function (tasks) {
+      global.Api.canvasTaskStatus(jwt, ids, target && target.channelId,
+        target && target.channelMode).then(function (tasks) {
         if (disposed) return;
         var values = arrOf(tasks);
         values.forEach(updateTask);
@@ -1090,6 +1218,42 @@
       });
     }
 
+    function loadAccountScope(jwt) {
+      var identity = global.Api.AUTH.currentId();
+      return Promise.all([
+        global.Api.canvasAuthMe(jwt).catch(function () { return {}; }),
+        global.Api.canvasUserConfig(jwt)
+      ]).then(function (values) {
+        if (identity !== global.Api.AUTH.currentId()) throw new Error('账号已切换');
+        var mode = accountChannelMode(configData, values[0], values[1]);
+        var userConfig = userModelConfigOf(values[1]);
+        return {
+          identity: identity,
+          channelMode: mode,
+          localChannels: mode === 'local' ? accountChannelsOf(values[1]) : [],
+          preferredModel: safeText(userConfig.imageModel || userConfig.image_model),
+          preferredChannelId: safeText(userConfig.imageChannelId || userConfig.image_channel_id ||
+            userConfig.activeChannelId || userConfig.active_channel_id)
+        };
+      });
+    }
+
+    function applyAccountScope(scope) {
+      accountChannels = scope && Array.isArray(scope.localChannels) ? scope.localChannels : [];
+      remoteChannelsAllowed = !!(scope && scope.channelMode === 'remote');
+      target = resolveImageTarget(configData, plazaData, {
+        localChannels: accountChannels,
+        allowRemote: remoteChannelsAllowed,
+        preferredModel: scope && scope.preferredModel,
+        preferredChannelId: scope && scope.preferredChannelId
+      });
+      model = target && target.model || '';
+      state.target = target ? 'ready' : 'error';
+      state.config = 'ready';
+      state.error = target ? '' : '账号配置中没有可用的生图渠道，请稍后重试';
+      return target;
+    }
+
     function submit() {
       var prompt = safeText(promptInput.value);
       if (!prompt || state.submitting) return;
@@ -1113,13 +1277,21 @@
       var countValue = count;
       var selectedSize = size.size;
       App.canvasSession().then(function (jwt) {
-        var jobs = [];
-        for (var i = 0; i < countValue; i++) jobs.push(createOne(jwt, prompt, selectedSize, i));
-        return Promise.all(jobs.map(function (job) {
-          return job.catch(function (error) {
-            return { error: error };
-          });
-        }));
+        return loadAccountScope(jwt).then(function (scope) {
+          if (disposed) throw new Error('生图工作台已关闭');
+          applyAccountScope(scope);
+          paint();
+          if (!target || !target.model || !target.channelId) {
+            throw new Error('账号中没有可用的生图渠道，请稍后重试');
+          }
+          var jobs = [];
+          for (var i = 0; i < countValue; i++) jobs.push(createOne(jwt, prompt, selectedSize, i));
+          return Promise.all(jobs.map(function (job) {
+            return job.catch(function (error) {
+              return { error: error };
+            });
+          }));
+        });
       }).then(function (results) {
         state.submitting = false;
         var success = results.filter(function (result) { return result && !result.error; });
@@ -1178,7 +1350,7 @@
       if (quality.key !== 'auto') payload.request.quality = quality.key;
       if (reference) {
         payload.endpoint = '/images/edits';
-        return global.Api.canvasEdit(jwt, payload, reference).then(function (task) {
+        return global.Api.canvasEdit(jwt, payload, reference, selected.channelId, selected.channelMode).then(function (task) {
           var normalized = Object.assign({}, task || {}, {
             clientTaskId: clientTaskId,
             id: task && taskId(task) || clientTaskId,
@@ -1193,7 +1365,7 @@
           throw error;
         });
       }
-      return global.Api.canvasCreateTask(jwt, payload).then(function (task) {
+      return global.Api.canvasCreateTask(jwt, payload, selected.channelId, selected.channelMode).then(function (task) {
         var normalized = Object.assign({}, task || {}, {
           clientTaskId: clientTaskId,
           id: task && taskId(task) || clientTaskId,
@@ -1266,6 +1438,7 @@
 
     function bootstrap(force) {
       var revision = ++state.bootRevision;
+      var identity = global.Api.AUTH.currentId();
       state.auth = global.Api.AUTH.isLogged() ? 'loading' : 'guest';
       state.config = 'loading';
       state.target = 'loading';
@@ -1279,26 +1452,29 @@
         if (disposed || revision !== state.bootRevision) return;
         configData = values[0];
         plazaData = values[1];
-        target = resolveImageTarget(configData, plazaData);
-        if (!target && !values[1]) target = resolveImageTarget(configData, null);
-        model = target && target.model || '';
-        state.target = target ? 'ready' : 'error';
         state.config = 'ready';
-        if (!target) state.error = '未找到可用的生图模型与渠道';
         clearTaskScope();
         paint();
         if (!global.Api.AUTH.isLogged()) return null;
         return App.canvasSession(!!force).then(function (jwt) {
           if (disposed || revision !== state.bootRevision) return;
-          if (!target) {
-            state.auth = 'error';
+          if (identity !== global.Api.AUTH.currentId()) throw new Error('账号已切换');
+          return loadAccountScope(jwt).then(function (scope) {
+            if (disposed || revision !== state.bootRevision) return null;
+            if (identity !== global.Api.AUTH.currentId()) throw new Error('账号已切换');
+            applyAccountScope(scope);
+            if (!target) {
+              state.auth = 'error';
+              paint();
+              statusHost.textContent = state.error;
+              statusHost.classList.add('error');
+              return null;
+            }
+            state.auth = 'ready';
             paint();
-            return null;
-          }
-          state.auth = 'ready';
-          paint();
-          loadHistory(jwt);
-          return jwt;
+            loadHistory(jwt);
+            return jwt;
+          });
         });
       }).catch(function (error) {
         if (disposed || revision !== state.bootRevision) return;

@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "version": "1.41.5",
+  "versionCode": 55,
+  "history": [
+    {
+      "version": "1.41.4",
+      "versionCode": 54,
+      "kind": "baseline",
+      "releasedAt": "2026-11-30T18:54:24Z",
+      "reason": "建立统一的 X.Y.Z 版本管理基线"
+    },
+    {
+      "version": "1.41.5",
+      "versionCode": 55,
+      "kind": "patch",
+      "releasedAt": "2026-12-01T05:13:39.936Z",
+      "reason": "修复 Canvas 生图本地渠道匹配"
+    }
+  ]
+}

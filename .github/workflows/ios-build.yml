@@ -12,6 +12,9 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - name: Verify release version
+        shell: bash
+        run: node scripts/version.mjs check
       - name: Build for iPhone and iPad
         shell: bash
         run: |
@@ -46,7 +49,10 @@ jobs:
           test -f "$app/www/vendor/katex/katex.min.js"
           test -f "$app/www/vendor/katex/fonts/KaTeX_Main-Regular.woff2"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist"
-          test -n "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")"
+          expected_version="$(node -p "require('./version.json').version")"
+          expected_build="$(node -p "require('./version.json').versionCode")"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "$expected_version"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$app/Info.plist")" = "$expected_build"
           file "$app/PpApiMobile" | grep -q arm64
           mkdir -p "$payload"
           ditto "$app" "$payload/PpApiMobile.app"

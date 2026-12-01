@@ -270,6 +270,7 @@ public class MainActivity extends Activity {
         } else if ("canvas.ipkey.vip".equalsIgnoreCase(host)) {
             allowedPath = path.equals("/api/v1/canvas/image-tasks")
                     || path.startsWith("/api/v1/canvas/image-tasks/")
+                    || path.equals("/api/v1/user-config")
                     || path.equals("/api/settings")
                     || path.startsWith("/api/prompts/")
                     || path.equals("/api/prompts")

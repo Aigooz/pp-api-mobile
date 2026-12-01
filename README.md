@@ -1,6 +1,6 @@
 # Pp API Mobile
 
-Pp API 的第三方 Android 和 iOS 客户端。应用使用原生容器和共享移动界面，不代表 Pp API 官方。当前版本为 `1.41.4`。
+Pp API 的第三方 Android 和 iOS 客户端。应用使用原生容器和共享移动界面，不代表 Pp API 官方。当前版本为 `1.41.5`。
 
 ## 功能
 
@@ -37,6 +37,8 @@ Android 更新器校验 Release 资产名称、版本、SHA-256、包名和签�
 - `app/src/main/assets/www/`：双端共享界面、业务逻辑和离线资源。
 - `app/src/main/java/`：Android 容器和更新器。
 - `ios/`：iOS 工程和原生桥接。
+- `version.json`：Android、iOS 与发布流程共用的唯一版本源和升级历史。
+- `scripts/version.mjs`：受限的版本校验与单步升级工具。
 - `tests/`：界面、业务流程和更新验证。
 - `.github/workflows/`：iOS 云端构建及模拟器检查。
 
@@ -63,7 +65,14 @@ Android 需要 JDK 17 或 21、Android SDK 35 和 Gradle 8.9。在配置 SDK 后
 
 iOS 需要 macOS、Xcode 16 或更新版本；打开 `ios/PpApiMobile.xcodeproj`，或手动运行 `Build iOS package` 工作流。工作流生成未签名 IPA，并构建和启动模拟器。签名分发需要相应 Apple 开发者配置。
 
-发布时递增 Android `versionCode`、`versionName` 与 iOS `CURRENT_PROJECT_VERSION`、`MARKETING_VERSION`，运行测试并检查签名。以 `v1.41.4` 等标签在本仓库创建正式 Release，上传 `Pp-API-android.apk` 和 `Pp-API-iOS-unsigned.ipa`；等待 GitHub 生成资产 SHA-256 后运行 `node tests/verify-release.mjs v1.41.4 <APK路径>`。旧更新仓库已不可用；仍指向旧更新通道的客户端需先手动安装迁移版本，之后即可从本仓库检查更新。
+版本号只允许通过受控脚本升级；不要直接修改 Android 或 iOS 工程里的版本字段：
+
+```sh
+npm run version:check
+npm run version:bump -- patch --reason "修复后向兼容的缺陷"
+```
+
+脚本会同时更新唯一版本源 `version.json`、iOS 配置、README 和构建号历史。随后运行完整测试、检查签名并创建与当前版本完全一致的标签。以 `v1.41.5` 等标签在本仓库创建正式 Release，上传 `Pp-API-android.apk` 和 `Pp-API-iOS-unsigned.ipa`；等待 GitHub 生成资产 SHA-256 后运行 `node tests/verify-release.mjs v1.41.5 <APK路径>`。`patch`、`minor`、`major` 的适用边界、发布流程和强制校验见 [VERSIONING.md](VERSIONING.md)。旧更新仓库已不可用；仍指向旧更新通道的客户端需先手动安装迁移版本，之后即可从本仓库检查更新。
 
 ## 数据与第三方组件
 

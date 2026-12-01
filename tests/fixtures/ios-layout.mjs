@@ -51,7 +51,16 @@ export async function mockIOSLayout(page) {
       ] }));
       if (path === '/sso/api') return route.fulfill({ status: 200, contentType: 'application/json',
         body: JSON.stringify({ ok: true, jwt: 'layout-canvas-jwt' }) });
+      if (path === '/api/auth/me') return route.fulfill(ok({ user: { id: user.id, role: 'user' } }));
+      if (path === '/api/v1/user-config') return route.fulfill(ok({ modelConfig: {
+        localChannels: [{ id: 'layout-user-channel', name: '图创空间', protocol: 'openai',
+          baseUrl: 'https://ipkey.vip/v1', models: ['gpt-image-2.6'] }]
+      } }));
       if (path === '/api/v1/canvas/image-tasks' && route.request().method() === 'GET') {
+        const headers = route.request().headers();
+        if (headers['x-user-model-channel-id'] !== 'layout-user-channel' || headers['x-model-channel-id']) {
+          throw new Error('Canvas history must use the account local channel ID');
+        }
         return route.fulfill(ok(imageTasks.map(task => ({ ...task, image_url: resolvedMockImage }))));
       }
       if (path === '/api/v1/canvas/image-tasks/status') return route.fulfill(ok([]));

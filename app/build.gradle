@@ -1,5 +1,17 @@
+import groovy.json.JsonSlurper
+
 plugins {
     id 'com.android.application'
+}
+
+def appVersion = new JsonSlurper().parse(rootProject.file('version.json'))
+def appVersionName = String.valueOf(appVersion.version)
+if (!(appVersionName ==~ /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/)) {
+    throw new GradleException("version.json version must use canonical X.Y.Z format: ${appVersionName}")
+}
+def appVersionCode = appVersion.versionCode as int
+if (appVersionCode < 1 || appVersionCode > 2100000000) {
+    throw new GradleException("version.json versionCode must be between 1 and 2100000000: ${appVersionCode}")
 }
 
 android {
@@ -10,8 +22,8 @@ android {
         applicationId 'com.ppapi.mobile'
         minSdk 23
         targetSdk 34
-        versionCode 54
-        versionName '1.41.4'
+        versionCode appVersionCode
+        versionName appVersionName
     }
 
     buildTypes {
@@ -21,4 +33,13 @@ android {
             minifyEnabled false
         }
     }
+}
+
+tasks.register('verifyReleaseVersion', Exec) {
+    workingDir rootProject.projectDir
+    commandLine 'node', rootProject.file('scripts/version.mjs').absolutePath, 'check'
+}
+
+tasks.named('preBuild').configure {
+    dependsOn 'verifyReleaseVersion'
 }

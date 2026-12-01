@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { chromium } from 'playwright';
 import { createPreviewServer, listenPreview } from '../preview.mjs';
 
+const appVersion = JSON.parse(await readFile(new URL('../version.json', import.meta.url), 'utf8')).version;
 const server = createPreviewServer();
 await listenPreview(server);
 const base = `http://127.0.0.1:${server.address().port}`;
 const resolvedMockImage = ['da', 'ta:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M/wHwAF/gL+XK0WAAAAAElFTkSuQmCC'].join('');
 const browser = await chromium.launch({ headless: true });
 const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-await context.addInitScript(() => {
+await context.addInitScript(version => {
   localStorage.setItem('pp_api_token', JSON.stringify('fake-access'));
   localStorage.setItem('pp_api_user', JSON.stringify({ id: 1, email: 'image@example.test', balance: 10 }));
   localStorage.setItem('pp_api_chat_store_v2:' + encodeURIComponent('email:image@example.test'), JSON.stringify({
@@ -16,7 +18,7 @@ await context.addInitScript(() => {
       messages: [{ role: 'user', content: '之前的问题' }, { role: 'assistant', content: '<svg viewBox="0 0 24 24"><path d="M0 0"/></svg>' }] }]
   }));
   window.Native = {
-    device: () => JSON.stringify({ platform: 'test', app: '1.41.4' }),
+    device: () => JSON.stringify({ platform: 'test', app: version }),
     secureMode: () => 'sync',
     secureGet: () => sessionStorage.getItem('image-vault') || '',
     secureSet: value => { sessionStorage.setItem('image-vault', value); return true; },
@@ -30,7 +32,7 @@ await context.addInitScript(() => {
       window.__nativeImageShareResult(id, { ok: true });
     }
   };
-});
+}, appVersion);
 const page = await context.newPage();
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
@@ -42,6 +44,11 @@ const requests = [];
 let history = [];
 let taskSequence = 0;
 let completeOnPoll = false;
+const deletedTaskIds = [];
+let userConfigRequests = 0;
+let userConfigVariant = 'local';
+const expectedAccountChannel = () => userConfigVariant === 'legacy' ? 'local-default' : 'user-channel-test';
+const expectedAccountModel = () => userConfigVariant === 'legacy' ? 'legacy-image-model' : 'gpt-image-2.6';
 
 await page.route('**/__proxy/**', async route => {
   const request = route.request();
@@ -85,6 +92,40 @@ await page.route('**/__proxy/**', async route => {
       }
     }));
   }
+  if (path === '/api/auth/me') {
+    assert.equal(request.headers().authorization, 'Bearer fake-canvas-jwt');
+    return route.fulfill(envelope({ user: { id: 1, email: 'image@example.test', role: 'user' } }));
+  }
+  if (path === '/api/v1/user-config') {
+    userConfigRequests++;
+    assert.equal(request.headers().authorization, 'Bearer fake-canvas-jwt');
+    if (userConfigVariant === 'legacy') {
+      return route.fulfill(envelope({
+        modelConfig: {
+          baseUrl: 'https://legacy.example.test/v1', apiKey: 'must-never-render',
+          models: ['gpt-image-2.6', 'legacy-image-model'],
+          modelCapabilities: { 'legacy-image-model': 'image' },
+          imageModel: 'legacy-image-model', imageChannelId: 'local-default'
+        }
+      }));
+    }
+    return route.fulfill(envelope({
+      modelConfig: {
+        localChannels: [
+          {
+            id: 'workflow-channel-test', name: '图创空间', protocol: 'comfyui',
+            baseUrl: 'https://workflow.example.test', apiKey: 'must-never-render',
+            models: ['gpt-image-2.6']
+          },
+          {
+            id: 'user-channel-test', name: '图创空间', protocol: 'openai',
+            baseUrl: 'https://ipkey.vip/v1', apiKey: 'must-never-render',
+            models: [], modelCapabilities: { 'gpt-image-2.6': 'image' }
+          }
+        ]
+      }
+    }));
+  }
   if (path === '/api/prompts') {
     return route.fulfill(envelope({ items: [
       { id: 'p1', title: '电影感海报', prompt: '一张有电影质感的雨夜海报' },
@@ -98,7 +139,8 @@ await page.route('**/__proxy/**', async route => {
   if (path === '/api/v1/canvas/image-tasks/status') {
     const body = request.postDataJSON();
     assert.ok(Array.isArray(body.ids) && body.ids.length);
-    assert.equal(request.headers()['x-user-model-channel-id'], 'channel-test');
+    assert.equal(request.headers()['x-user-model-channel-id'], expectedAccountChannel());
+    assert.equal(request.headers()['x-model-channel-id'], undefined);
     return route.fulfill(envelope(body.ids.map(id => {
       const task = tasks.find(item => item.id === id);
       if (!task) return { id, status: 'failed', error: 'missing task' };
@@ -111,7 +153,8 @@ await page.route('**/__proxy/**', async route => {
   }
   if (path === '/api/v1/canvas/image-tasks') {
     if (request.method() === 'GET') {
-      assert.equal(request.headers()['x-user-model-channel-id'], 'channel-test');
+      assert.equal(request.headers()['x-user-model-channel-id'], expectedAccountChannel());
+      assert.equal(request.headers()['x-model-channel-id'], undefined);
       return route.fulfill(envelope(history));
     }
     if (request.method() === 'POST') {
@@ -121,10 +164,10 @@ await page.route('**/__proxy/**', async route => {
       requests.push({ path, headers: request.headers(), body });
       if (contentType.startsWith('multipart/form-data')) {
         const text = body.toString('utf8');
-        assert.equal(request.headers()['x-user-model-channel-id'], 'channel-test');
+        assert.equal(request.headers()['x-user-model-channel-id'], expectedAccountChannel());
         assert.equal(request.headers()['x-model-channel-id'], undefined);
         assert.match(text, /name="_canvas_endpoint"\r\n\r\n\/images\/edits/);
-        assert.match(text, /name="_canvas_channel_id"\r\n\r\nchannel-test/);
+        assert.match(text, /name="_canvas_channel_id"\r\n\r\nuser-channel-test/);
         assert.match(text, /name="model"\r\n\r\ngpt-image-2\.6/);
         assert.match(text, /name="n"\r\n\r\n1/);
         assert.match(text, /name="size"\r\n\r\n1820x1024/);
@@ -142,12 +185,12 @@ await page.route('**/__proxy/**', async route => {
         return route.fulfill(envelope(task));
       }
       const payload = request.postDataJSON();
-      assert.equal(request.headers()['x-user-model-channel-id'], 'channel-test');
+      assert.equal(request.headers()['x-user-model-channel-id'], expectedAccountChannel());
       assert.equal(request.headers()['x-model-channel-id'], undefined);
       assert.equal(payload.endpoint, '/images/generations');
       assert.equal(payload.source, 'canvas');
-      assert.equal(payload.channelId, 'channel-test');
-      assert.equal(payload.request.model, 'gpt-image-2.6');
+      assert.equal(payload.channelId, expectedAccountChannel());
+      assert.equal(payload.request.model, expectedAccountModel());
       assert.equal(payload.request.n, 1);
       assert.equal(payload.request.size, '1820x1024');
       assert.equal(payload.request.quality, 'high');
@@ -165,6 +208,10 @@ await page.route('**/__proxy/**', async route => {
     }
   }
   if (/^\/api\/v1\/canvas\/image-tasks\/[^/]+$/.test(path) && request.method() === 'DELETE') {
+    assert.equal(request.headers().authorization, 'Bearer fake-canvas-jwt');
+    assert.equal(request.headers()['x-user-model-channel-id'], expectedAccountChannel());
+    assert.equal(request.headers()['x-model-channel-id'], undefined);
+    deletedTaskIds.push(decodeURIComponent(path.split('/').pop()));
     return route.fulfill(envelope({}));
   }
   return route.abort();
@@ -185,6 +232,14 @@ try {
   assert.equal(await page.locator('.image-target-model').innerText(), 'gpt-image-2.6');
   assert.match(await page.locator('.image-target-meta').innerText(), /图创空间/);
   assert.equal(await page.locator('.image-target-state').innerText(), '已匹配');
+  assert.ok(userConfigRequests > 0, 'workspace resolves channels from the authenticated account config');
+  assert.deepEqual(await page.evaluate(() => Api.canvasChannelHeaders('account-channel', 'local')),
+    { 'X-User-Model-Channel-ID': 'account-channel' });
+  assert.deepEqual(await page.evaluate(() => Api.canvasChannelHeaders('system-channel', 'remote')),
+    { 'X-Model-Channel-ID': 'system-channel' });
+  assert.deepEqual(await page.evaluate(() => Api.canvasChannelHeaders('', 'local')), {});
+  assert.equal(await page.locator('body').getByText('must-never-render', { exact: true }).count(), 0,
+    'account channel credentials must never be rendered');
   assert.equal(await page.locator('.image-generate').evaluate(node => {
     const style = getComputedStyle(node);
     return style.width === '100%' || Math.abs(node.getBoundingClientRect().width - node.parentElement.clientWidth) < 1;
@@ -226,6 +281,10 @@ try {
   await page.waitForFunction(() => !!window.__sharedImage);
   assert.match(await page.evaluate(() => String(window.__sharedImage.url)), /^data:image\/png;base64,/);
   assert.deepEqual(await page.evaluate(() => JSON.parse(window.__sharedImage.headers)), {});
+  await viewer.getByRole('button', { name: '删除' }).click();
+  await page.waitForFunction(() => !document.querySelector('.sheet'));
+  assert.equal(deletedTaskIds.length, 1, 'opening a result and deleting it uses the Canvas task API');
+  assert.match(deletedTaskIds[0], /^server-\d+$/);
   await page.evaluate(() => U.closeOverlay());
 
   await page.locator('.image-attach[aria-label="添加参考图"]').click();
@@ -259,6 +318,24 @@ try {
   assert.equal(await page.locator('.bubble-text svg').count(), 0, 'legacy raw SVG is hidden as text');
   assert.equal(await page.locator('.bubble-text').filter({ hasText: '<path d="M0 0"' }).count(), 0, 'raw SVG source never appears');
 
+  userConfigVariant = 'legacy';
+  await page.evaluate(() => App.go('#/image', true));
+  await page.locator('.image-target-state').waitFor();
+  await page.waitForFunction(() => document.querySelector('.image-target-state').textContent === '已匹配');
+  assert.equal(await page.locator('.image-target-model').innerText(), 'legacy-image-model',
+    'legacy capability-only model respects the account model preference');
+  const requestCount = requests.length;
+  await page.locator('.image-prompt').fill('使用账号选中的自定义图片模型');
+  await page.getByRole('button', { name: '开始生成' }).click();
+  const legacyDeadline = Date.now() + 10000;
+  while (requests.length === requestCount && Date.now() < legacyDeadline) await page.waitForTimeout(50);
+  assert.equal(requests.length, requestCount + 1);
+  const legacyRequest = requests.at(-1);
+  assert.equal(legacyRequest.headers['x-user-model-channel-id'], 'local-default');
+  assert.equal(legacyRequest.headers['x-model-channel-id'], undefined);
+  assert.equal(legacyRequest.payload.channelId, 'local-default');
+  assert.equal(legacyRequest.payload.request.model, 'legacy-image-model');
+
   for (const width of [320, 375, 390, 430, 768]) {
     await page.setViewportSize({ width, height: 844 });
     const dimensions = await page.evaluate(() => ({
@@ -274,7 +351,7 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.getAttribute('data-theme')), 'dark');
   await page.evaluate(() => AppTheme.set('ocean', true));
   assert.deepEqual(errors, []);
-  console.log('Image workbench: independent route, prompt/settings/task state, Canvas generation and edits, results, text-only chat isolation and legacy SVG handling passed');
+  console.log('Image workbench: local workflow filtering, legacy account channels, create/edit/status/history/delete, independent route and text chat isolation passed');
 } finally {
   await context.close();
   await browser.close();

@@ -604,9 +604,12 @@
       opts.timeoutMs || 120000);
   }
 
-  function canvasChannelHeaders(channelId) {
+  function canvasChannelHeaders(channelId, channelMode) {
     var id = channelId === undefined || channelId === null ? '' : String(channelId).trim();
-    return id ? { 'X-User-Model-Channel-ID': id } : {};
+    if (!id) return {};
+    return channelMode === 'remote'
+      ? { 'X-Model-Channel-ID': id }
+      : { 'X-User-Model-Channel-ID': id };
   }
 
   function canvasJson(res, fallback) {
@@ -947,6 +950,12 @@
         return j.data || j.user || j;
       });
     },
+    canvasUserConfig: function (jwt) {
+      return settlePreload(canvasRequest('GET', '/api/v1/user-config', {
+        token: jwt, timeoutMs: 30000,
+        headers: { 'X-User-UI-Request': '1' }
+      })).then(function (res) { return canvasJson(res, '生图账号配置加载失败'); });
+    },
     canvasPrompts: function (page, size, category) {
       var query = ['page=' + encodeURIComponent(page || 1), 'pageSize=' + encodeURIComponent(size || 8)];
       if (category) query.push('category=' + encodeURIComponent(category));
@@ -968,14 +977,14 @@
         return String(j.jwt);
       });
     },
-    canvasCreateTask: function (jwt, body, channelId) {
+    canvasCreateTask: function (jwt, body, channelId, channelMode) {
       channelId = body && body.channelId || channelId;
       return settlePreload(canvasRequest('POST', '/api/v1/canvas/image-tasks', {
         token: jwt, body: body, timeoutMs: 180000,
-        headers: canvasChannelHeaders(channelId)
+        headers: canvasChannelHeaders(channelId, channelMode)
       })).then(function (res) { return canvasJson(res, '生图任务提交失败'); });
     },
-    canvasEdit: function (jwt, payload, image, channelId) {
+    canvasEdit: function (jwt, payload, image, channelId, channelMode) {
       channelId = payload && payload.channelId || channelId;
       var clientTaskId = payload && payload.clientTaskId || '';
       var fields = {
@@ -997,7 +1006,7 @@
         'Accept': 'application/json',
         'Authorization': 'Bearer ' + jwt,
         'X-User-UI-Request': '1'
-      }, canvasChannelHeaders(channelId));
+      }, canvasChannelHeaders(channelId, channelMode));
       if (global.Native && global.Native.canvasUpload) {
         return settlePreload(nativeCanvasUpload(CANVAS + '/api/v1/canvas/image-tasks', headers, fields, image, 180000))
           .then(function (res) { return canvasJson(res, '参考图任务提交失败'); });
@@ -1025,32 +1034,32 @@
           });
         });
     },
-    canvasTaskStatus: function (jwt, ids, channelId) {
+    canvasTaskStatus: function (jwt, ids, channelId, channelMode) {
       var list = (ids || []).map(String).filter(Boolean);
       if (!list.length) return Promise.resolve([]);
       return settlePreload(canvasRequest('POST', '/api/v1/canvas/image-tasks/status', {
         token: jwt, body: { ids: list }, timeoutMs: 30000,
-        headers: canvasChannelHeaders(channelId)
+        headers: canvasChannelHeaders(channelId, channelMode)
       })).then(function (res) {
         var value = canvasJson(res, '生图进度查询失败');
         return Array.isArray(value) ? value : [];
       });
     },
-    canvasTasks: function (jwt, channelId) {
+    canvasTasks: function (jwt, channelId, channelMode) {
       return settlePreload(canvasRequest('GET',
         '/api/v1/canvas/image-tasks?source=canvas&source=image-workbench&source=workflow', {
           token: jwt, timeoutMs: 30000,
-          headers: canvasChannelHeaders(channelId)
+          headers: canvasChannelHeaders(channelId, channelMode)
         })).then(function (res) {
         var value = canvasJson(res, '生图历史加载失败');
         return Array.isArray(value) ? value : [];
       });
     },
-    canvasDeleteTask: function (jwt, id, channelId) {
+    canvasDeleteTask: function (jwt, id, channelId, channelMode) {
       return settlePreload(canvasRequest('DELETE',
         '/api/v1/canvas/image-tasks/' + encodeURIComponent(id), {
           token: jwt, timeoutMs: 30000,
-          headers: canvasChannelHeaders(channelId)
+          headers: canvasChannelHeaders(channelId, channelMode)
         })).then(function (res) { return canvasJson(res, '删除生图记录失败'); });
     }
   };

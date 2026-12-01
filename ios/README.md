@@ -20,4 +20,6 @@ The iOS app wraps the shared mobile interface from `app/src/main/assets/www` in 
 3. For a connected iPhone or iPad, select the device and choose a development team under Signing & Capabilities. Change `com.ppapi.mobile` if that bundle identifier is already registered to another team, then build and run.
 4. To distribute an installable IPA, create an Archive and export it with the appropriate Apple distribution signing method. TestFlight and App Store distribution require the corresponding Apple Developer account setup.
 
+The Xcode target reads `APP_VERSION` and `APP_BUILD_NUMBER` from `ios/Version.xcconfig`. That file is synchronized from the root `version.json` by `scripts/version.mjs`; do not edit Xcode version fields manually.
+
 The deployment target is iOS 15. The GitHub Actions workflow builds an unsigned device IPA and checks the simulator build. A signed archive requires the appropriate Apple signing credentials.
