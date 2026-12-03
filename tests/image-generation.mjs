@@ -85,6 +85,8 @@ await page.route('**/__proxy/**', async route => {
       modelChannel: {
         defaultImageModel: 'gpt-image-2.6',
         availableModels: ['gpt-image-2.6'],
+        allowUserRemoteChannel: true,
+        allowCustomChannel: false,
         channels: [
           { id: 'channel-text', name: '文本渠道', enabled: true, models: ['text-model'] },
           { id: 'channel-test', name: '图创空间', enabled: true, models: ['gpt-image-2.6'] }
@@ -94,7 +96,7 @@ await page.route('**/__proxy/**', async route => {
   }
   if (path === '/api/auth/me') {
     assert.equal(request.headers().authorization, 'Bearer fake-canvas-jwt');
-    return route.fulfill(envelope({ user: { id: 1, email: 'image@example.test', role: 'user' } }));
+    return route.fulfill(envelope({ user: { id: 1, email: 'image@example.test', role: 'admin' } }));
   }
   if (path === '/api/v1/user-config') {
     userConfigRequests++;
@@ -233,6 +235,8 @@ try {
   assert.match(await page.locator('.image-target-meta').innerText(), /图创空间/);
   assert.equal(await page.locator('.image-target-state').innerText(), '已匹配');
   assert.ok(userConfigRequests > 0, 'workspace resolves channels from the authenticated account config');
+  assert.equal(await page.locator('.image-target-meta').innerText().then(text => text.includes('channel-test')), false,
+    'official remote channels stay hidden from the workbench');
   assert.deepEqual(await page.evaluate(() => Api.canvasChannelHeaders('account-channel', 'local')),
     { 'X-User-Model-Channel-ID': 'account-channel' });
   assert.deepEqual(await page.evaluate(() => Api.canvasChannelHeaders('system-channel', 'remote')),

@@ -8,6 +8,8 @@
   var V1 = 'https://api.ipkey.vip/v1';
   var CANVAS = 'https://canvas.ipkey.vip';
   var RANKINGS_PAGE = ORIGIN + '/rankings.html';
+  var RANKINGS_TIMEOUT_MS = 15000;
+  var RANKINGS_SNAPSHOT_TTL_MS = 30000;
 
   function browserUrl(url) {
     if (global.location.hostname !== '127.0.0.1') return url;
@@ -663,6 +665,11 @@
     return parsed;
   }
 
+  var rankingsInFlight = Object.create(null);
+  var rankingsSnapshotInFlight = null;
+  var rankingsSnapshotCache = null;
+  var keysInFlight = Object.create(null);
+
   function handleDaycard(res, value) {
     if (res.status < 200 || res.status >= 300) {
       var message = value && (value.error || value.message);
@@ -692,7 +699,14 @@
       return v;
     });
   }
-  function clearCache() { cache = {}; cacheGeneration++; }
+  function clearCache() {
+    cache = {};
+    cacheGeneration++;
+    rankingsInFlight = Object.create(null);
+    rankingsSnapshotInFlight = null;
+    rankingsSnapshotCache = null;
+    keysInFlight = Object.create(null);
+  }
 
   var agreementRequest = null, agreementConsent = U.store.get('pp_login_agreement_consent', '');
   function loginAgreement() {
@@ -753,25 +767,51 @@
       if (['10s', '1m', '5m'].indexOf(step) < 0) step = '';
       var url = ORIGIN + '/api/rankings?period=' + encodeURIComponent(period) +
         (period === 'rt' && step ? '&step=' + encodeURIComponent(step) : '');
-      return request('GET', url, { 'Accept': 'application/json' }).then(function (res) {
+      var key = period + ':' + (period === 'rt' ? step : '');
+      if (rankingsInFlight[key]) return rankingsInFlight[key];
+      var task = request('GET', url, { 'Accept': 'application/json' }, null, RANKINGS_TIMEOUT_MS).then(function (res) {
         var data = parse(res);
         if (res.status < 200 || res.status >= 300 || !data || !Array.isArray(data.labels) || !data.summary) {
           throw mkErr(res.status, 'RANKINGS', '平台数据加载失败，请稍后重试');
         }
         return data;
       });
+      rankingsInFlight[key] = task.then(function (data) {
+        delete rankingsInFlight[key];
+        return data;
+      }, function (error) {
+        delete rankingsInFlight[key];
+        throw error;
+      });
+      return rankingsInFlight[key];
     },
     rankingsSnapshot: function (period) {
-      return request('GET', RANKINGS_PAGE, {
-        'Accept': 'text/html',
-        'Accept-Language': 'zh'
-      }).then(rankingsSnapshot).then(function (snapshots) {
-        var data = snapshots[period];
+      function pick(snapshots) {
+        var data = snapshots && snapshots[period];
         if (!data || !Array.isArray(data.labels) || !data.summary) {
           throw mkErr(0, 'RANKINGS_SNAPSHOT', '所选周期暂无站点快照');
         }
         return data;
+      }
+      if (rankingsSnapshotCache &&
+          Date.now() - rankingsSnapshotCache.at < RANKINGS_SNAPSHOT_TTL_MS) {
+        return Promise.resolve(rankingsSnapshotCache.value).then(pick);
+      }
+      if (rankingsSnapshotInFlight) return rankingsSnapshotInFlight.then(pick);
+      var now = Date.now();
+      var task = request('GET', RANKINGS_PAGE, {
+        'Accept': 'text/html',
+        'Accept-Language': 'zh'
+      }, null, RANKINGS_TIMEOUT_MS).then(rankingsSnapshot);
+      rankingsSnapshotInFlight = task.then(function (snapshots) {
+        rankingsSnapshotCache = { at: now, value: snapshots };
+        rankingsSnapshotInFlight = null;
+        return snapshots;
+      }, function (error) {
+        rankingsSnapshotInFlight = null;
+        throw error;
       });
+      return rankingsSnapshotInFlight.then(pick);
     },
     // Stable-content fingerprint used by the live refresh layer to
     // announce newly published model groups without polling the whole plaza.
@@ -851,7 +891,18 @@
     },
 
     keys: function (page, size, filters) {
-      return api('/keys', { query: Object.assign({ page: page || 1, page_size: size || 50 }, filters || {}) });
+      var query = Object.assign({ page: page || 1, page_size: size || 50 }, filters || {});
+      var key = (AUTH.currentId() || 'guest') + ':' + JSON.stringify(query);
+      if (keysInFlight[key]) return keysInFlight[key];
+      var task = api('/keys', { query: query });
+      keysInFlight[key] = task.then(function (data) {
+        delete keysInFlight[key];
+        return data;
+      }, function (error) {
+        delete keysInFlight[key];
+        throw error;
+      });
+      return keysInFlight[key];
     },
     keyCreate: function (payload) { return api('/keys', { method: 'POST', body: payload }); },
     keyUpdate: function (id, payload) { return api('/keys/' + id, { method: 'PUT', body: payload }); },

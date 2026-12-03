@@ -23,6 +23,9 @@
   var PREFERRED_IMAGE_MODEL = 'gpt-image-2.6';
   var PREFERRED_IMAGE_GROUP = '图创空间';
   var FALLBACK_MODEL = PREFERRED_IMAGE_MODEL;
+  // Keep the official remote-channel implementation in place so it can be
+  // re-enabled centrally when the upstream service is healthy again.
+  var SHOW_OFFICIAL_IMAGE_CHANNEL = false;
   var IMAGE_MODEL_RE = /(gpt-image|dall-?e|flux|seedream|imagen|wanx|qwen-image|nano-banana|midjourney|ideogram|recraft)/i;
   var IMAGE_GROUP_RE = /(图创|图像|绘图|生图|image|canvas|gpt-image)/i;
   var WORKFLOW_PROTOCOLS = ['comfyui', 'runninghub'];
@@ -195,6 +198,7 @@
   }
 
   function allowRemoteChannels(config, identity) {
+    if (!SHOW_OFFICIAL_IMAGE_CHANNEL) return false;
     var channelConfig = modelChannelOf(config);
     var user = canvasUserOf(identity);
     return safeText(user.role).toLowerCase() === 'admin' ||
@@ -425,7 +429,7 @@
   }
 
   function configModel(config) {
-    var target = resolveImageTarget(config, null, { allowRemote: true });
+    var target = resolveImageTarget(config, null, { allowRemote: SHOW_OFFICIAL_IMAGE_CHANNEL });
     if (target) return target.model;
     var data = configDataOf(config);
     var channel = data.modelChannel || data.model_channel || {};
@@ -435,7 +439,7 @@
   }
 
   function channelOf(config) {
-    var target = resolveImageTarget(config, null, { allowRemote: true });
+    var target = resolveImageTarget(config, null, { allowRemote: SHOW_OFFICIAL_IMAGE_CHANNEL });
     return target && target.channel || null;
   }
 
@@ -756,6 +760,7 @@
     var accountChannels = [];
     var remoteChannelsAllowed = false;
     var settingsKey = 'image_settings:' + (global.Api.AUTH.currentId() || 'guest');
+    var started = false;
     var savedSettings = U.store.get(settingsKey, {});
     var size = SIZES.filter(function (item) { return item.key === savedSettings.size; })[0] || SIZES[0];
     var count = Math.max(1, Math.min(4, Math.floor(Number(savedSettings.count) || 1)));
@@ -1532,6 +1537,12 @@
       examplesHost));
 
     page.addEventListener('pp:page-activate', function () {
+      if (!started) {
+        started = true;
+        bootstrap(false);
+        loadPrompts();
+        return;
+      }
       if (!global.Api.AUTH.isLogged()) {
         paint();
         return;
@@ -1548,8 +1559,6 @@
     });
 
     paint();
-    bootstrap(false);
-    loadPrompts();
     return page;
   }
 

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "1.41.5",
-  "versionCode": 55,
+  "version": "1.41.6",
+  "versionCode": 56,
   "history": [
     {
       "version": "1.41.4",
@@ -16,6 +16,13 @@
       "kind": "patch",
       "releasedAt": "2026-12-01T05:13:39.936Z",
       "reason": "修复 Canvas 生图本地渠道匹配"
+    },
+    {
+      "version": "1.41.6",
+      "versionCode": 56,
+      "kind": "patch",
+      "releasedAt": "2026-12-03T07:34:46.929Z",
+      "reason": "隐藏异常官方生图通道并优化平台数据加载"
     }
   ]
 }

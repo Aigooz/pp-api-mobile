@@ -20,6 +20,8 @@
     year: { name: '今年', win: '过去 12 个月', step: '每月' }
   };
   var REALTIME_META = { win: '最近 30 分钟', step: '每分钟' };
+  var CACHE_TTL_MS = 6 * 60 * 60e3;
+  var SNAPSHOT_HEDGE_MS = 350;
 
   function number(value) {
     var n = Number(value);
@@ -89,6 +91,36 @@
   function periodMeta(period) {
     if (period === 'rt') return REALTIME_META;
     return PERIOD_META[period] || PERIOD_META.today;
+  }
+
+  function cacheKey(period, step) {
+    return 'rankings_cache_v1:' + period + (period === 'rt' ? ':' + step : '');
+  }
+
+  function validRankingData(data) {
+    return !!(data && Array.isArray(data.labels) && data.summary);
+  }
+
+  function readCachedRanking(period, step) {
+    var entry = U.store.get(cacheKey(period, step), null);
+    if (!entry || !Number.isFinite(Number(entry.at)) || Date.now() - Number(entry.at) > CACHE_TTL_MS ||
+        !validRankingData(entry.data)) return null;
+    return entry;
+  }
+
+  function writeCachedRanking(period, step, data) {
+    if (!validRankingData(data)) return;
+    U.store.set(cacheKey(period, step), { at: Date.now(), data: data });
+  }
+
+  function rankingResult(data, period, step, source, at) {
+    return Object.assign({}, data, {
+      __snapshot: source === 'snapshot',
+      __cache: source === 'cache',
+      __loadedPeriod: period,
+      __loadedStep: period === 'rt' ? step : '',
+      __loadedAt: at || Date.now()
+    });
   }
 
   function visiblePoints(data, values, period) {
@@ -591,10 +623,11 @@
       qualityHost.appendChild(latencyStrip(latency));
       qualityHost.appendChild(shapePanel(stream, data.users || {}, requests));
       var generated = timestamp(data.generated_at);
-      state.textContent = data.__snapshot ? '站点快照' : '实时';
-      snapshotNote.hidden = !data.__snapshot;
-      snapshotNote.textContent = data.__snapshot ?
-        '实时接口暂不可用，当前显示站点快照。接口恢复后会自动切回实时数据。' : '';
+      state.textContent = data.__cache ? '本地缓存' : data.__snapshot ? '站点快照' : '实时';
+      snapshotNote.hidden = !(data.__cache || data.__snapshot);
+      snapshotNote.textContent = data.__cache ?
+        '已显示上次数据，正在后台同步最新平台数据。' : data.__snapshot ?
+          '实时接口暂不可用，当前显示站点快照。接口恢复后会自动切回实时数据。' : '';
       updatedNode.textContent = '更新于 ' + generated;
     }
 
@@ -640,42 +673,100 @@
       }
       var sequence = ++requestToken;
       var requestedPeriod = period, requestedStep = period === 'rt' ? '1m' : '';
-      Api.rankings(requestedPeriod, requestedStep).catch(function () {
-        return Api.rankingsSnapshot(requestedPeriod).then(function (snapshot) {
-          snapshot.__snapshot = true;
-          return snapshot;
-        });
-      }).then(function (result) {
-        if (sequence !== requestToken || !App.isPageRetained(host)) return;
-        if (requestedPeriod !== period) {
-          queued = true;
+      var hasCurrent = !!(data && data.__loadedPeriod === requestedPeriod &&
+        data.__loadedStep === (requestedPeriod === 'rt' ? requestedStep : ''));
+      var liveDone = false, liveOk = false;
+      var snapshotStarted = false, snapshotDone = false, snapshotOk = false;
+      var completed = false, hedgeTimer = null;
+      function valid() {
+        return sequence === requestToken && App.isPageRetained(host) && requestedPeriod === period;
+      }
+      function finish() {
+        if (completed || !liveDone) return;
+        if (!liveOk && snapshotStarted && !snapshotDone) return;
+        completed = true;
+        clearTimeout(hedgeTimer);
+        if (!valid()) {
+          if (requestedPeriod !== period) queued = true;
+          pending = false;
+          reload.disabled = false;
+          if (App.isPageRetained(host) && queued) load(false);
           return;
         }
-        data = result;
-        updatedAt = Date.now();
-        failedAt = 0;
-        failureCount = 0;
-        paint();
-      }).catch(function () {
-        if (sequence !== requestToken || !App.isPageRetained(host)) return;
-        if (requestedPeriod !== period) {
-          queued = true;
-          return;
+        if (liveOk) {
+          failedAt = 0;
+          failureCount = 0;
+        } else if (snapshotOk) {
+          failedAt = Date.now();
+          failureCount++;
+          state.textContent = '站点快照';
+        } else {
+          failedAt = Date.now();
+          failureCount++;
+          state.textContent = data ? '更新失败，显示上次数据' : '平台数据加载失败';
+          if (data && updatedNode.textContent) {
+            updatedNode.textContent = updatedNode.textContent.replace(/^更新于 /, '上次更新于 ');
+          }
+          if (!data) showInitial('error');
         }
-        failedAt = Date.now();
-        failureCount++;
-        state.textContent = data ? (data.__snapshot ? '站点快照' : '更新失败，显示上次数据') : '平台数据加载失败';
-        if (data && !data.__snapshot && updatedNode.textContent) {
-          updatedNode.textContent = updatedNode.textContent.replace(/^更新于 /, '上次更新于 ');
-        }
-        if (!data) {
-          showInitial('error');
-        }
-      }).then(function () {
-        pending = false; reload.disabled = false;
+        pending = false;
+        reload.disabled = false;
         if (!App.isPageRetained(host)) return;
         if (queued) load(false);
         else if (failureCount) scheduleFailure();
+      }
+      function receiveSnapshot(result) {
+        if (completed || liveOk || !valid()) {
+          if (liveDone) finish();
+          return;
+        }
+        snapshotDone = true;
+        snapshotOk = true;
+        data = result;
+        updatedAt = Date.now();
+        writeCachedRanking(requestedPeriod, requestedStep, result);
+        paint();
+        if (liveDone) finish();
+      }
+      function receiveSnapshotError(error) {
+        if (!valid()) {
+          if (liveDone) finish();
+          return;
+        }
+        snapshotDone = true;
+        snapshotOk = false;
+        if (liveDone) finish();
+      }
+      function startSnapshot() {
+        if (snapshotStarted || completed) return;
+        snapshotStarted = true;
+        var startedAt = Date.now();
+        Api.rankingsSnapshot(requestedPeriod).then(function (snapshot) {
+          receiveSnapshot(rankingResult(snapshot, requestedPeriod, requestedStep, 'snapshot', startedAt));
+        }, receiveSnapshotError);
+      }
+      if (!hasCurrent) {
+        hedgeTimer = setTimeout(function () {
+          if (!disposed && !liveDone) startSnapshot();
+        }, SNAPSHOT_HEDGE_MS);
+      }
+      var liveRequest = Api.rankings(requestedPeriod, requestedStep);
+      liveRequest.then(function (result) {
+        liveDone = true;
+        liveOk = true;
+        clearTimeout(hedgeTimer);
+        if (!valid()) return finish();
+        data = rankingResult(result, requestedPeriod, requestedStep, 'live');
+        updatedAt = Date.now();
+        writeCachedRanking(requestedPeriod, requestedStep, data);
+        paint();
+        finish();
+      }, function (error) {
+        liveDone = true;
+        liveOk = false;
+        clearTimeout(hedgeTimer);
+        startSnapshot();
+        finish();
       });
     }
 
@@ -703,12 +794,22 @@
       clearTimeout(retryTimer);
       retryTimer = null;
       requestToken++;
+      global.removeEventListener('pp:live-tick', onLiveRefreshed);
       global.removeEventListener('pp:live-refreshed', onLiveRefreshed);
     });
-    if (!disposed) global.addEventListener('pp:live-refreshed', onLiveRefreshed);
+    if (!disposed) {
+      global.addEventListener('pp:live-tick', onLiveRefreshed);
+      global.addEventListener('pp:live-refreshed', onLiveRefreshed);
+    }
     paintControls();
+    var cached = readCachedRanking(period, period === 'rt' ? '1m' : '');
+    if (cached) {
+      data = rankingResult(cached.data, period, period === 'rt' ? '1m' : '', 'cache', cached.at);
+      updatedAt = cached.at;
+      paint();
+    }
     if (isPageActive()) load(false);
-    else state.textContent = '等待实时刷新…';
+    else if (!data) state.textContent = '等待实时刷新…';
     return host;
   }
 

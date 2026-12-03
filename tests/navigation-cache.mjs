@@ -50,8 +50,9 @@ await page.route('**/__proxy/**', async route => {
 try {
   await page.goto(base + '/#/home');
   await page.getByText('用量分析').waitFor();
-  for (let i = 0; i < 40 && (calls.status < 2 || !calls.models); i++) await page.waitForTimeout(100);
-  assert.ok(calls.status >= 2 && calls.models > 0, 'background pages should finish their initial requests');
+  for (let i = 0; i < 40 && !calls.models; i++) await page.waitForTimeout(100);
+  assert.ok(calls.models > 0, 'eager pages should finish their initial requests');
+  assert.ok(calls.status >= 1, 'channel status should be at least prefetched');
   const initialCalls = { ...calls };
   const initialDashboard = await page.evaluate(() => {
     window.__cachedDashboard = document.querySelector('.dashboard');
@@ -61,7 +62,7 @@ try {
 
   await page.getByRole('button', { name: '模型', exact: true }).click();
   await page.getByText('预加载模型0', { exact: true }).waitFor();
-  assert.equal(await page.getByText('正在加载模型广场…').count(), 0);
+  assert.equal(calls.plaza, initialCalls.plaza, 'eager plaza should be ready before navigation');
   const plazaCalls = calls.plaza;
   const plazaScroll = await page.evaluate(() => {
     document.querySelector('main').scrollTop = 180;
@@ -115,7 +116,7 @@ try {
   await page.getByText('测试令牌', { exact: false }).waitFor();
   await page.getByRole('button', { name: '首页', exact: true }).click();
   await page.getByText('用量分析').waitFor();
-  assert.equal(calls.keys, initialCalls.keys, 'cached navigation must not refetch keys');
+  assert.equal(calls.keys, initialCalls.keys + 1, 'first entry should load keys once');
   assert.equal(calls.models, initialCalls.models, 'cached navigation must not refetch models');
 
   const initialTrend = calls.trend;

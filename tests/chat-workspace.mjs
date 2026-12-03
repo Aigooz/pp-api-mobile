@@ -247,6 +247,9 @@ async function selectModel(page, name) {
       const label = document.querySelector('.chat-toolbar .chip span')?.textContent || '';
       return !label.includes('正在读取模型');
     });
+    // The app may auto-open the picker once the pending model request settles.
+    // Close that transient sheet before issuing the fallback click.
+    await page.evaluate(() => U.closeOverlay());
     await chip.click();
     await page.locator('.chat-model-picker').waitFor();
   }

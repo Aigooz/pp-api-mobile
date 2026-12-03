@@ -85,12 +85,20 @@ try {
   await page.goto(base + '/#/plaza');
   await page.evaluate(() => {
     localStorage.removeItem('rankings_period');
+    Object.keys(localStorage)
+      .filter(key => key.indexOf('pp_api_rankings_cache_v1:') === 0)
+      .forEach(key => localStorage.removeItem(key));
   });
+  delay = 1500;
   await page.evaluate(() => App.go('#/rankings', true));
   await page.locator('.rankings-page').waitFor();
   await page.getByRole('button', { name: '平台数据', exact: true }).click();
   await page.locator('.rankings-page').waitFor();
   await page.getByText('请求数', { exact: true }).waitFor();
+  assert.equal(await page.locator('.rankings-state').innerText(), '站点快照',
+    'a fast snapshot must paint before the delayed live API');
+  await page.waitForFunction(() => document.querySelector('.rankings-state').textContent === '实时');
+  delay = 0;
   assert.equal(await page.evaluate(() => location.hash), '#/rankings');
   assert.equal(await page.locator('.tab.active').getAttribute('data-tab'), 'plaza');
   assert.equal(await page.locator('.model-tabs button').count(), 4);
@@ -110,7 +118,6 @@ try {
   assert.equal(await page.locator('.rankings-donut-segment').count(), 2);
   assert.equal(await page.locator('.rankings-trend-line').count(), 2);
   assert.equal(await page.locator('[data-chart=combined]').count(), 1);
-  assert.equal(await page.locator('.rankings-state').innerText(), '实时');
   assert.match(await page.locator('.rankings-updated-at').innerText(), /^更新于 2026年11月28日 12:00:00$/);
   assert.equal(await page.locator('.rankings-steps, .rankings-refresh-trigger, .rankings-view-switch').count(), 0);
   assert.equal(await page.locator('.rankings-refresh-select, select').count(), 0);
@@ -160,14 +167,14 @@ try {
   assert.equal(await page.locator('.rankings-trend-active').evaluateAll(nodes => nodes.every(node => getComputedStyle(node).display !== 'none')), true);
   assert.match(await page.locator('.rankings-refresh-value').innerText(), /5 秒/);
   const beforeRefresh = requests.length;
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent('pp:live-refreshed', { detail: { reason: 'test' } })));
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('pp:live-tick', { detail: { reason: 'test' } })));
   for (let i = 0; i < 20 && requests.length <= beforeRefresh; i++) await page.waitForTimeout(50);
   assert.ok(requests.length > beforeRefresh, 'rankings should refresh on the app five-second live tick');
 
   await page.evaluate(() => App.go('#/plaza'));
   await page.locator('.plaza-group').first().waitFor();
   const afterLeave = requests.length;
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent('pp:live-refreshed', { detail: { reason: 'test' } })));
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('pp:live-tick', { detail: { reason: 'test' } })));
   await page.waitForTimeout(150);
   assert.equal(requests.length, afterLeave, 'inactive cached rankings must not poll');
   await page.getByRole('button', { name: '平台数据', exact: true }).click();
@@ -199,8 +206,14 @@ try {
 
   snapshotFailures = true;
   fail = true;
-  await page.evaluate(() => App.go('#/home', true));
-  await page.evaluate(() => App.go('#/rankings', true));
+  await page.evaluate(() => {
+    Object.keys(localStorage)
+      .filter(key => key.indexOf('pp_api_rankings_cache_v1:') === 0)
+      .forEach(key => localStorage.removeItem(key));
+    Api.clearCache();
+    App.invalidatePages();
+    App.go('#/rankings', true);
+  });
   await page.locator('.rankings-page').waitFor();
   await page.getByText('平台数据加载失败').waitFor();
   fail = false;

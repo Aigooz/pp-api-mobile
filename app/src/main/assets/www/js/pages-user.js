@@ -158,7 +158,7 @@
     var page = h('div', { class: 'page' });
     var host = h('div', { style: { marginTop: '10px' } });
     var account = Api.AUTH.context(), requestVersion = 0, concurrencyTimer = null, loadedAt = 0, cards = [];
-    var restartLive = null;
+    var restartLive = null, started = false;
     page.appendChild(h('div', { class: 'row between', style: { marginBottom: '4px' } },
       h('div', { class: 'tiny muted' }, '令牌用于调用 API，请勿泄露给他人'),
       h('button', { class: 'btn btn-primary btn-sm', onclick: function () { openKeyEditor(null, reload); } },
@@ -171,6 +171,9 @@
       clearTimeout(concurrencyTimer);
       var version = ++requestVersion;
       function current() { return version === requestVersion && Api.AUTH.matches(account) && App.isPageRetained(page); }
+      // Re-entering a warm page may show its existing cards immediately while
+      // the network refresh runs silently in the background.
+      silent = silent || !!(loadedAt && cards.length);
       if (!silent || !loadedAt) {
         host.innerHTML = '';
         host.appendChild(h('div', { class: 'card pad' }, h('div', { class: 'skeleton', style: { height: '60px' } })));
@@ -238,6 +241,11 @@
       });
     }
     page.addEventListener('pp:page-activate', function () {
+      if (!started) {
+        started = true;
+        reload();
+        return;
+      }
       // Re-entering the tab only restarts the 5s live beat; a full reload waits until the
       // cached list is genuinely stale so cached navigation stays instant.
       if (loadedAt && Date.now() - loadedAt >= 30000) reload(true);
@@ -245,7 +253,6 @@
     });
     page.addEventListener('pp:page-deactivate', function () { clearTimeout(concurrencyTimer); });
     page.addEventListener('pp:page-dispose', function () { clearTimeout(concurrencyTimer); requestVersion++; });
-    reload();
     return page;
   }
 

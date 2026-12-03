@@ -12,6 +12,22 @@ const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const ok = data => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
 const raw = (data, status = 200) => ({ status, contentType: 'application/json', body: JSON.stringify(data) });
+function dayAt(offset, hour = 10, minute = 0, second = 0) {
+  const date = new Date();
+  date.setDate(date.getDate() + offset);
+  date.setHours(hour, minute, second, 0);
+  return date;
+}
+function isoDay(offset, hour = 10, minute = 0, second = 0) {
+  return dayAt(offset, hour, minute, second).toISOString();
+}
+function displayDay(offset, hour = 10, minute = 0, second = 0) {
+  const date = dayAt(offset, hour, minute, second);
+  const pad = value => String(value).padStart(2, '0');
+  return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' +
+    pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+}
+const daycardBase = dayAt(1).getTime();
 let daycardBalance = 2, accountBalance = 10, daycardPrice = 3.66, subscription = null, infoError = false, buyMode = 'success';
 let buys = [];
 let subscriptionSeconds = 0;
@@ -51,7 +67,7 @@ await page.route('**/__proxy/**', async route => {
     daycardBalance -= daycardPrice;
     accountBalance = 6.34;
     subscriptionSeconds += 86400;
-    subscription = { expires_at: new Date(Date.UTC(2026, 11, 1, 2, 0, 0) + subscriptionSeconds * 1000).toISOString() };
+    subscription = { expires_at: new Date(daycardBase + subscriptionSeconds * 1000).toISOString() };
     return route.fulfill(raw({ paid: daycardPrice }));
   }
   return route.fulfill(ok({ items: [] }));
@@ -94,11 +110,11 @@ try {
   assert.match(await page.locator('.payment-balance-note').innerText(), /订阅价格 ¥18\.88/);
 
   daycardBalance = 10;
-  subscription = { expires_at: '2026-12-01T10:00:00+08:00' };
+  subscription = { expires_at: isoDay(1) };
   await purchasePage();
   await chooseBalance();
   assert.equal(await page.getByRole('button', { name: '叠加续费' }).isDisabled(), false);
-  assert.match(await page.locator('.payment-balance-note').innerText(), /有效至 2026-12-01 10:00:00，可叠加续费/);
+  assert.match(await page.locator('.payment-balance-note').innerText(), new RegExp('有效至 ' + displayDay(1) + '，可叠加续费'));
 
   subscription = null;
   infoError = true;
@@ -157,22 +173,22 @@ try {
   assert.equal(buys.length, 3);
   assert.deepEqual(buys, Array(3).fill({ body: { group_id: 13 }, authorization: 'Bearer daycard-token' }));
   const firstExpiry = await page.locator('.payment-balance-note').innerText();
-  assert.match(firstExpiry, /有效至 2026-12-02 10:00:00/);
+  assert.match(firstExpiry, new RegExp('有效至 ' + displayDay(2)));
   await page.getByRole('button', { name: '叠加续费' }).click();
   await page.getByRole('heading', { name: '确认余额支付' }).waitFor();
   assert.match(await page.locator('.payment-confirm-summary').innerText(), /余额足够/);
-  assert.match(await page.locator('.payment-confirm-summary').innerText(), /预计到期\s*2026-12-03 10:00:00/);
-  subscription = { expires_at: '2026-12-02T10:01:27+08:00' };
+  assert.match(await page.locator('.payment-confirm-summary').innerText(), new RegExp('预计到期\\s*' + displayDay(3)));
+  subscription = { expires_at: isoDay(2, 10, 1, 27) };
   await page.getByRole('button', { name: '确认续费', exact: true }).click();
   await page.getByText('订阅价格、余额或状态已变化，请重新确认').last().waitFor();
   assert.equal(buys.length, 3);
   await page.getByRole('button', { name: '叠加续费' }).click();
   await page.getByRole('heading', { name: '确认余额支付' }).waitFor();
-  assert.match(await page.locator('.payment-confirm-summary').innerText(), /预计到期\s*2026-12-03 10:01:27/);
+  assert.match(await page.locator('.payment-confirm-summary').innerText(), new RegExp('预计到期\\s*' + displayDay(3, 10, 1, 27)));
   await page.getByRole('button', { name: '确认续费', exact: true }).click();
   await page.getByText('续费成功，已扣 ¥3.66').waitFor();
   assert.equal(buys.length, 4);
-  assert.match(await page.locator('.payment-balance-note').innerText(), /有效至 2026-12-03 10:00:00/);
+  assert.match(await page.locator('.payment-balance-note').innerText(), new RegExp('有效至 ' + displayDay(3)));
   await page.locator('.payment-balance').getByText('$6.3400', { exact: true }).waitFor();
   await page.getByRole('navigation').getByRole('button', { name: '我的', exact: true }).click();
   await page.locator('#view').getByText('$6.3400', { exact: true }).waitFor();

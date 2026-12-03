@@ -24,10 +24,12 @@
   var pageCache = Object.create(null), activePage = null, preloadGeneration = 0;
   var refreshInFlight = null;
   var cachedRoutes = { '/home': true, '/plaza': true, '/rankings': true, '/channel-status': true, '/image': true, '/chat': true, '/keys': true, '/me': true };
+  var eagerRoutes = { '/home': true, '/plaza': true, '/rankings': true, '/chat': true };
   var AUTH_ROUTES = ['/home', '/dashboard', '/image', '/chat', '/keys', '/usage', '/me', '/accounts', '/profile',
     '/redeem', '/purchase', '/orders', '/subscriptions', '/affiliate'];
   var routeHistory = [], routeHistoryIndex = -1, restoringAppHistory = false;
   var LIVE_REFRESH_MS = 5000;
+  var PUBLIC_REFRESH_MS = 15000;
   var BALANCE_REFRESH_MS = 5000;
   var liveTimer = null, balanceTimer = null, livePending = false, balancePending = false, liveLastAt = 0;
   var THEMES = [
@@ -376,19 +378,15 @@
 
   function preloadPages() {
     var generation = ++preloadGeneration;
-    var paths = Api.AUTH.isLogged() ? ['/plaza', '/rankings', '/keys', '/chat', '/image', '/me', '/home', '/channel-status'] : ['/plaza', '/rankings', '/image', '/channel-status'];
-    function scheduleNext(callback) {
-      if (global.requestIdleCallback) global.requestIdleCallback(callback, { timeout: 900 });
-      else setTimeout(callback, 160);
-    }
-    function next() {
-      if (generation !== preloadGeneration || !view) return;
-      var path = paths.shift();
-      if (!path) return;
-      if (!pageCache[path]) makePage(path, '');
-      if (paths.length) scheduleNext(next);
-    }
-    scheduleNext(next);
+    if (activePage) eagerRoutes[activePage.path] = true;
+    var paths = Object.keys(eagerRoutes).filter(function (path) {
+      return (path !== '/home' || Api.AUTH.isLogged()) && !pageCache[path];
+    });
+    // Only the four first-screen routes are warmed. Deferred workbenches are
+    // created on first entry so they cannot compete with visible page data.
+    paths.forEach(function (path) {
+      if (generation === preloadGeneration && view && !pageCache[path]) makePage(path, '');
+    });
   }
 
   function renderRoute(force) {
@@ -758,7 +756,18 @@
   }
 
   function refreshLive(reason) {
+    var at = Date.now();
+    if (!document.hidden) {
+      global.dispatchEvent(new CustomEvent('pp:live-tick', { detail: { reason: reason, at: at } }));
+    }
     if (livePending) return Promise.resolve(null);
+    if (reason === 'timer' && liveLastAt && at - liveLastAt < PUBLIC_REFRESH_MS) {
+      global.dispatchEvent(new CustomEvent('pp:live-refreshed', {
+        detail: { reason: reason, changed: {}, at: at, skipped: true }
+      }));
+      scheduleLiveRefresh(LIVE_REFRESH_MS);
+      return Promise.resolve({});
+    }
     livePending = true;
     return requestLiveData({ reason: reason }).then(function (result) {
       return result;
