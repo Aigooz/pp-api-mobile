@@ -2,6 +2,15 @@
 (function (global) {
   'use strict';
 
+  // Central feature switches. Keep the implementation in the bundle so the
+  // workbench can be restored without reconstructing its API contract.
+  var imageWorkbench = false;
+  // Preview-only override keeps the preserved workbench covered by tests.
+  if (global.location.hostname === '127.0.0.1') {
+    try { imageWorkbench = global.localStorage.getItem('pp_test_enable_image_workbench') === '1'; } catch (e) {}
+  }
+  global.PpFeatures = Object.freeze({ imageWorkbench: imageWorkbench });
+
   // ---------- DOM ----------
   function el(tag, attrs) {
     var node = document.createElement(tag);

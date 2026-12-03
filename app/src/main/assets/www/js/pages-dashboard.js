@@ -4,6 +4,7 @@
   var U = global.U;
   var C = global.PagesCore;
   var h = C.h, section = C.section, card = C.card, pick = C.pick, arrOf = C.arrOf;
+  var imageWorkbenchEnabled = !!(global.PpFeatures && global.PpFeatures.imageWorkbench);
 
   function number(value) {
     var n = Number(value);
@@ -204,14 +205,17 @@
     page.appendChild(section('用量分析', null, null, dateControls));
     page.appendChild(h('div', { class: 'dashboard-charts' }, modelHost, trendHost));
     page.appendChild(recentHost);
-    page.appendChild(section('快捷操作', null, null, h('div', { class: 'dashboard-quick-actions' }, [
+    var quickActions = [
       { icon: 'key', label: '令牌', path: '#/keys' },
       { icon: 'chart', label: '用量', path: '#/usage' },
       { icon: 'card', label: '充值', path: '#/purchase' },
       { icon: 'gift', label: '兑换', path: '#/redeem' },
-      { icon: 'bell', label: '公告', path: '#/announcements' },
-      { icon: 'sparkle', label: '生图工作台', path: '#/image' }
-    ].map(function (item) {
+      { icon: 'bell', label: '公告', path: '#/announcements' }
+    ];
+    if (imageWorkbenchEnabled) {
+      quickActions.push({ icon: 'sparkle', label: '生图工作台', path: '#/image' });
+    }
+    page.appendChild(section('快捷操作', null, null, h('div', { class: 'dashboard-quick-actions' }, quickActions.map(function (item) {
       return h('button', { class: 'quick', onclick: function () { App.go(item.path); } },
         h('i', { html: U.ic(item.icon, 18) }), h('span', { class: 'quick-label' }, item.label));
     }))));

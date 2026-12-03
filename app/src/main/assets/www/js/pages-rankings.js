@@ -21,7 +21,7 @@
   };
   var REALTIME_META = { win: '最近 30 分钟', step: '每分钟' };
   var CACHE_TTL_MS = 6 * 60 * 60e3;
-  var SNAPSHOT_HEDGE_MS = 350;
+  var PREFETCH_FRESH_MS = 30e3;
 
   function number(value) {
     var n = Number(value);
@@ -101,16 +101,63 @@
     return !!(data && Array.isArray(data.labels) && data.summary);
   }
 
-  function readCachedRanking(period, step) {
+  function readCachedEntry(period, step) {
     var entry = U.store.get(cacheKey(period, step), null);
-    if (!entry || !Number.isFinite(Number(entry.at)) || Date.now() - Number(entry.at) > CACHE_TTL_MS ||
-        !validRankingData(entry.data)) return null;
+    if (!entry || !Number.isFinite(Number(entry.at)) || !validRankingData(entry.data)) return null;
     return entry;
+  }
+
+  function readCachedRanking(period, step) {
+    var entry = readCachedEntry(period, step);
+    if (!entry || Date.now() - Number(entry.at) > CACHE_TTL_MS) return null;
+    return entry;
+  }
+
+  function generatedStamp(data) {
+    var parsed = Date.parse(data && data.generated_at || '');
+    return isFinite(parsed) ? parsed : 0;
   }
 
   function writeCachedRanking(period, step, data) {
     if (!validRankingData(data)) return;
+    var previous = readCachedEntry(period, step);
+    if (previous && generatedStamp(previous.data) > generatedStamp(data)) return;
     U.store.set(cacheKey(period, step), { at: Date.now(), data: data });
+  }
+
+  function dataSignature(data) {
+    return JSON.stringify([
+      data.__loadedPeriod, data.__loadedStep, data.labels, data.summary,
+      data.requests_series, data.series, data.models,
+      data.vendors, data.latency, data.stream, data.users
+    ]);
+  }
+
+  var prefetchTask = null;
+  function prefetch() {
+    var period = U.store.get('rankings_period', 'today');
+    if (!PERIOD_META[period] && period !== 'rt') period = 'today';
+    var step = period === 'rt' ? '1m' : '';
+    var cached = readCachedRanking(period, step);
+    if (cached && Date.now() - cached.at < PREFETCH_FRESH_MS) return Promise.resolve(cached.data);
+    if (prefetchTask) return prefetchTask;
+    var live = Api.rankingsCached(period, step) || Api.rankings(period, step);
+    prefetchTask = Promise.allSettled([
+      live.then(function (value) {
+        writeCachedRanking(period, step, value);
+        return value;
+      }),
+      Api.rankingsSnapshot(period).then(function (value) {
+        writeCachedRanking(period, step, value);
+        return value;
+      })
+    ]).then(function (results) {
+      prefetchTask = null;
+      var liveResult = results[0] && results[0].status === 'fulfilled' ? results[0].value : null;
+      var snapshot = results[1] && results[1].status === 'fulfilled' ? results[1].value : null;
+      return liveResult || snapshot;
+    });
+    return prefetchTask;
   }
 
   function rankingResult(data, period, step, source, at) {
@@ -451,7 +498,8 @@
   function render() {
     var storedPeriod = U.store.get('rankings_period', 'today');
     var period = PERIODS.some(function (item) { return item.key === storedPeriod; }) ? storedPeriod : 'today';
-    var data = null, pending = false, queued = false, retryTimer = null, liveCooldown = 0, disposed = false;
+    var data = null, pendingKey = '', queued = false, retryTimer = null, liveCooldown = 0, disposed = false;
+    var paintedSignature = '';
     var updatedAt = 0, failedAt = 0, failureCount = 0, requestToken = 0;
     var host = h('div', { class: 'page rankings-page' }, C.modelTabs('rankings'));
     var state = h('div', { class: 'rankings-state', 'aria-live': 'polite' }, '正在加载平台数据…');
@@ -525,6 +573,18 @@
       if (period === next) return;
       period = next; U.store.set('rankings_period', period);
       paintControls();
+      data = null;
+      updatedAt = 0;
+      paintedSignature = '';
+      var cached = readCachedRanking(period, period === 'rt' ? '1m' : '');
+      if (cached) {
+        data = rankingResult(cached.data, period, period === 'rt' ? '1m' : '', 'cache', cached.at);
+        updatedAt = cached.at;
+        paint();
+      } else {
+        state.textContent = '正在加载平台数据…';
+        showInitial('loading');
+      }
       load(true);
     }
 
@@ -573,9 +633,26 @@
         (rawModels > tolerance && Math.abs(rawSummary - rawModels) > tolerance);
     }
 
+    function paintMetadata() {
+      if (!data) return;
+      var generated = timestamp(data.generated_at);
+      state.textContent = data.__cache ? '本地缓存' : data.__snapshot ? '站点快照' : '实时';
+      snapshotNote.hidden = !(data.__cache || data.__snapshot);
+      snapshotNote.textContent = data.__cache ?
+        '已显示上次数据，正在后台同步最新平台数据。' : data.__snapshot ?
+          '实时接口暂不可用，当前显示站点快照。接口恢复后会自动切回实时数据。' : '';
+      updatedNode.textContent = '更新于 ' + generated;
+    }
+
     function paint() {
       if (!data) return;
       clearInitialContent();
+      var signature = dataSignature(data);
+      if (signature === paintedSignature) {
+        paintMetadata();
+        return;
+      }
+      paintedSignature = signature;
       var summary = data.summary || {}, latency = data.latency || {}, stream = data.stream || {};
       var requests = number(summary.requests), tokens = number(summary.tokens || data.total);
       var requestsSeries = data.requests_series || [], labels = data.labels || [];
@@ -622,13 +699,7 @@
       qualityHost.innerHTML = '';
       qualityHost.appendChild(latencyStrip(latency));
       qualityHost.appendChild(shapePanel(stream, data.users || {}, requests));
-      var generated = timestamp(data.generated_at);
-      state.textContent = data.__cache ? '本地缓存' : data.__snapshot ? '站点快照' : '实时';
-      snapshotNote.hidden = !(data.__cache || data.__snapshot);
-      snapshotNote.textContent = data.__cache ?
-        '已显示上次数据，正在后台同步最新平台数据。' : data.__snapshot ?
-          '实时接口暂不可用，当前显示站点快照。接口恢复后会自动切回实时数据。' : '';
-      updatedNode.textContent = '更新于 ' + generated;
+      paintMetadata();
     }
 
     function isPageActive() { return App.isPageActive(host); }
@@ -658,13 +729,15 @@
 
     function load(manual) {
       if (!manual && !isPageActive()) return;
-      if (pending) {
+      var requestedPeriod = period, requestedStep = period === 'rt' ? '1m' : '';
+      var requestedKey = requestedPeriod + ':' + requestedStep;
+      if (pendingKey === requestedKey) {
         if (manual) queued = true;
         return;
       }
       clearTimeout(retryTimer);
       retryTimer = null;
-      pending = true;
+      pendingKey = requestedKey;
       queued = false;
       reload.disabled = true;
       if (!data) {
@@ -672,12 +745,11 @@
         showInitial('loading');
       }
       var sequence = ++requestToken;
-      var requestedPeriod = period, requestedStep = period === 'rt' ? '1m' : '';
       var hasCurrent = !!(data && data.__loadedPeriod === requestedPeriod &&
         data.__loadedStep === (requestedPeriod === 'rt' ? requestedStep : ''));
       var liveDone = false, liveOk = false;
       var snapshotStarted = false, snapshotDone = false, snapshotOk = false;
-      var completed = false, hedgeTimer = null;
+      var completed = false;
       function valid() {
         return sequence === requestToken && App.isPageRetained(host) && requestedPeriod === period;
       }
@@ -685,14 +757,10 @@
         if (completed || !liveDone) return;
         if (!liveOk && snapshotStarted && !snapshotDone) return;
         completed = true;
-        clearTimeout(hedgeTimer);
-        if (!valid()) {
-          if (requestedPeriod !== period) queued = true;
-          pending = false;
-          reload.disabled = false;
-          if (App.isPageRetained(host) && queued) load(false);
-          return;
-        }
+        if (sequence !== requestToken || pendingKey !== requestedKey) return;
+        if (!valid()) return;
+        pendingKey = '';
+        reload.disabled = false;
         if (liveOk) {
           failedAt = 0;
           failureCount = 0;
@@ -709,8 +777,6 @@
           }
           if (!data) showInitial('error');
         }
-        pending = false;
-        reload.disabled = false;
         if (!App.isPageRetained(host)) return;
         if (queued) load(false);
         else if (failureCount) scheduleFailure();
@@ -745,16 +811,14 @@
           receiveSnapshot(rankingResult(snapshot, requestedPeriod, requestedStep, 'snapshot', startedAt));
         }, receiveSnapshotError);
       }
-      if (!hasCurrent) {
-        hedgeTimer = setTimeout(function () {
-          if (!disposed && !liveDone) startSnapshot();
-        }, SNAPSHOT_HEDGE_MS);
-      }
+      // On a cold period, race the lightweight snapshot against the API so
+      // the page can paint as soon as either source is available. Once the
+      // period has data, subsequent five-second refreshes only hit the API.
+      if (!hasCurrent) startSnapshot();
       var liveRequest = Api.rankings(requestedPeriod, requestedStep);
       liveRequest.then(function (result) {
         liveDone = true;
         liveOk = true;
-        clearTimeout(hedgeTimer);
         if (!valid()) return finish();
         data = rankingResult(result, requestedPeriod, requestedStep, 'live');
         updatedAt = Date.now();
@@ -764,7 +828,6 @@
       }, function (error) {
         liveDone = true;
         liveOk = false;
-        clearTimeout(hedgeTimer);
         startSnapshot();
         finish();
       });
@@ -813,5 +876,5 @@
     return host;
   }
 
-  global.PagesRankings = { render: render, short: short, duration: duration };
+  global.PagesRankings = { render: render, prefetch: prefetch, short: short, duration: duration };
 })(window);

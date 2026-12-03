@@ -166,13 +166,16 @@ try {
     for (const theme of themes) {
       await page.evaluate(theme => AppTheme.set(theme, true), theme);
       const id = `${size.width}x${size.height}-${theme}`;
-      for (const route of ['home', 'plaza', 'rankings', 'channel-status', 'image', 'keys', 'usage', 'purchase', 'subscriptions', 'orders', 'me', 'accounts', 'profile', 'redeem', 'affiliate', 'announcements', 'announcements/7', 'updates', 'about']) {
+      for (const route of ['home', 'plaza', 'rankings', 'channel-status', 'keys', 'usage', 'purchase', 'subscriptions', 'orders', 'me', 'accounts', 'profile', 'redeem', 'affiliate', 'announcements', 'announcements/7', 'updates', 'about']) {
         await page.evaluate(route => { U.closeOverlay(); App.go('#/' + route); }, route);
         await page.waitForFunction(route => location.hash === '#/' + route, route);
         await page.waitForTimeout(250);
         await page.locator('main').evaluate(node => { node.scrollTop = 0; });
         if (route === 'purchase') await page.locator('.payment-plan-choice').first().waitFor();
-        if (route === 'plaza') await page.locator('.plaza-group').first().waitFor();
+        if (route === 'plaza') {
+          await page.locator('.plaza-group').first().waitFor();
+          await page.waitForTimeout(250);
+        }
         await inspect(page, `${id}-${route.replace('/', '-')}`);
         if (route === 'plaza') {
           const group = page.locator('.plaza-group').first();
@@ -202,7 +205,7 @@ try {
           await inspect(page, `${id}-key-detail`);
           await page.evaluate(() => U.closeOverlay());
         }
-        if (['home', 'plaza', 'image', 'rankings', 'channel-status', 'usage', 'purchase', 'profile', 'me', 'redeem'].includes(route)) {
+        if (['home', 'plaza', 'rankings', 'channel-status', 'usage', 'purchase', 'profile', 'me', 'redeem'].includes(route)) {
           await page.locator('main').evaluate(node => { node.scrollTop = node.scrollHeight; });
           await page.waitForTimeout(100);
           const endClearance = await page.evaluate(() => {
@@ -227,18 +230,9 @@ try {
       assert.equal(await page.locator('.chat-mode-choice, .chat-image-tool').count(), 0, 'chat is text-only');
       await inspect(page, `${id}-chat`);
       await page.evaluate(() => { App.go('#/image'); });
-      await page.locator('.image-page').waitFor();
-      assert.equal(await page.locator('.composer').count(), 0, 'image workbench does not reuse the chat composer');
-      assert.equal(await page.locator('.image-prompt').count(), 1, 'image workbench owns its prompt');
-      await inspect(page, `${id}-image-workbench`);
-      await activate(page.locator('.image-setting[aria-label="生成设置"]'));
-      await page.locator('.image-size-choice').first().waitFor();
-      await page.locator('.image-quality-choice').first().waitFor();
-      await inspect(page, `${id}-image-settings`);
-      await page.evaluate(() => U.closeOverlay());
-      await activate(page.locator('.image-setting[aria-label="生成数量"]'));
-      await inspect(page, `${id}-image-count`);
-      await page.evaluate(() => U.closeOverlay());
+      await page.waitForFunction(() => location.hash === '#/plaza');
+      assert.equal(await page.locator('.image-page').count(), 0, 'disabled image route redirects to the plaza');
+      assert.equal(await page.locator('.model-tabs button').count(), 3);
       await page.evaluate(() => { App.go('#/chat'); });
       await page.locator('.chat-toolbar').waitFor();
       await inspect(page, `${id}-chat`);

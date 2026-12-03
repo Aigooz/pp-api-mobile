@@ -785,6 +785,12 @@
       });
       return rankingsInFlight[key];
     },
+    rankingsCached: function (period, step) {
+      if (['today', 'week', 'month', 'year', 'rt'].indexOf(period) < 0) period = 'today';
+      if (['10s', '1m', '5m'].indexOf(step) < 0) step = '';
+      var key = period + ':' + (period === 'rt' ? step : '');
+      return rankingsInFlight[key] || null;
+    },
     rankingsSnapshot: function (period) {
       function pick(snapshots) {
         var data = snapshots && snapshots[period];
@@ -986,11 +992,16 @@
     },
 
     // ---- Canvas image generation ----
+    // Production keeps the implementation but blocks every Canvas entry point.
+    // The local preview override exists only to cover the preserved code.
+    imageWorkbenchEnabled: !!(global.PpFeatures && global.PpFeatures.imageWorkbench),
     canvasConfig: function () {
+      if (!Api.imageWorkbenchEnabled) return Promise.reject(mkErr(0, 'IMAGE_DISABLED', '生图工作台暂未开放'));
       return settlePreload(canvasRequest('GET', '/api/settings', { timeoutMs: 30000 }))
         .then(function (res) { return canvasJson(res, '生图配置加载失败'); });
     },
     canvasAuthMe: function (jwt) {
+      if (!Api.imageWorkbenchEnabled) return Promise.reject(mkErr(0, 'IMAGE_DISABLED', '生图工作台暂未开放'));
       return settlePreload(canvasRequest('GET', '/api/auth/me', {
         token: jwt, timeoutMs: 30000
       })).then(function (res) {
@@ -1002,18 +1013,21 @@
       });
     },
     canvasUserConfig: function (jwt) {
+      if (!Api.imageWorkbenchEnabled) return Promise.reject(mkErr(0, 'IMAGE_DISABLED', '生图工作台暂未开放'));
       return settlePreload(canvasRequest('GET', '/api/v1/user-config', {
         token: jwt, timeoutMs: 30000,
         headers: { 'X-User-UI-Request': '1' }
       })).then(function (res) { return canvasJson(res, '生图账号配置加载失败'); });
     },
     canvasPrompts: function (page, size, category) {
+      if (!Api.imageWorkbenchEnabled) return Promise.reject(mkErr(0, 'IMAGE_DISABLED', '生图工作台暂未开放'));
       var query = ['page=' + encodeURIComponent(page || 1), 'pageSize=' + encodeURIComponent(size || 8)];
       if (category) query.push('category=' + encodeURIComponent(category));
       return settlePreload(canvasRequest('GET', '/api/prompts?' + query.join('&'), { timeoutMs: 30000 }))
         .then(function (res) { return canvasJson(res, '提示词加载失败'); });
     },
     canvasExchange: function () {
+      if (!Api.imageWorkbenchEnabled) return Promise.reject(mkErr(0, 'IMAGE_DISABLED', '生图工作台暂未开放'));
       var token = AUTH.token();
       if (!token) return Promise.reject(mkErr(401, 'UNAUTHORIZED', '请先登录后再使用生图'));
       return settlePreload(canvasRequest('POST', '/sso/api', {
@@ -1029,6 +1043,7 @@
       });
     },
     canvasCreateTask: function (jwt, body, channelId, channelMode) {
+      if (!Api.imageWorkbenchEnabled) return Promise.reject(mkErr(0, 'IMAGE_DISABLED', '生图工作台暂未开放'));
       channelId = body && body.channelId || channelId;
       return settlePreload(canvasRequest('POST', '/api/v1/canvas/image-tasks', {
         token: jwt, body: body, timeoutMs: 180000,
@@ -1036,6 +1051,7 @@
       })).then(function (res) { return canvasJson(res, '生图任务提交失败'); });
     },
     canvasEdit: function (jwt, payload, image, channelId, channelMode) {
+      if (!Api.imageWorkbenchEnabled) return Promise.reject(mkErr(0, 'IMAGE_DISABLED', '生图工作台暂未开放'));
       channelId = payload && payload.channelId || channelId;
       var clientTaskId = payload && payload.clientTaskId || '';
       var fields = {
@@ -1086,6 +1102,7 @@
         });
     },
     canvasTaskStatus: function (jwt, ids, channelId, channelMode) {
+      if (!Api.imageWorkbenchEnabled) return Promise.reject(mkErr(0, 'IMAGE_DISABLED', '生图工作台暂未开放'));
       var list = (ids || []).map(String).filter(Boolean);
       if (!list.length) return Promise.resolve([]);
       return settlePreload(canvasRequest('POST', '/api/v1/canvas/image-tasks/status', {
@@ -1097,6 +1114,7 @@
       });
     },
     canvasTasks: function (jwt, channelId, channelMode) {
+      if (!Api.imageWorkbenchEnabled) return Promise.reject(mkErr(0, 'IMAGE_DISABLED', '生图工作台暂未开放'));
       return settlePreload(canvasRequest('GET',
         '/api/v1/canvas/image-tasks?source=canvas&source=image-workbench&source=workflow', {
           token: jwt, timeoutMs: 30000,
@@ -1107,6 +1125,7 @@
       });
     },
     canvasDeleteTask: function (jwt, id, channelId, channelMode) {
+      if (!Api.imageWorkbenchEnabled) return Promise.reject(mkErr(0, 'IMAGE_DISABLED', '生图工作台暂未开放'));
       return settlePreload(canvasRequest('DELETE',
         '/api/v1/canvas/image-tasks/' + encodeURIComponent(id), {
           token: jwt, timeoutMs: 30000,

@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "1.41.6",
-  "versionCode": 56,
+  "version": "1.41.7",
+  "versionCode": 57,
   "history": [
     {
       "version": "1.41.4",
@@ -23,6 +23,13 @@
       "kind": "patch",
       "releasedAt": "2026-12-03T07:34:46.929Z",
       "reason": "隐藏异常官方生图通道并优化平台数据加载"
+    },
+    {
+      "version": "1.41.7",
+      "versionCode": 57,
+      "kind": "patch",
+      "releasedAt": "2026-12-03T11:02:30.684Z",
+      "reason": "彻底关闭生图入口并优化平台数据加载性能"
     }
   ]
 }

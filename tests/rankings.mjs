@@ -90,8 +90,6 @@ try {
       .forEach(key => localStorage.removeItem(key));
   });
   delay = 1500;
-  await page.evaluate(() => App.go('#/rankings', true));
-  await page.locator('.rankings-page').waitFor();
   await page.getByRole('button', { name: '平台数据', exact: true }).click();
   await page.locator('.rankings-page').waitFor();
   await page.getByText('请求数', { exact: true }).waitFor();
@@ -101,7 +99,7 @@ try {
   delay = 0;
   assert.equal(await page.evaluate(() => location.hash), '#/rankings');
   assert.equal(await page.locator('.tab.active').getAttribute('data-tab'), 'plaza');
-  assert.equal(await page.locator('.model-tabs button').count(), 4);
+  assert.equal(await page.locator('.model-tabs button').count(), 3);
   assert.equal(await page.locator('.model-tabs button.active').innerText(), '平台数据');
   assert.ok(requests.at(-1).period === 'today');
 
@@ -124,6 +122,18 @@ try {
   assert.match(await page.locator('.rankings-quality-panel').innerText(), /P90[\s\S]*P99[\s\S]*最快[\s\S]*最慢/);
   assert.match(await page.locator('.rankings-quality-panel').innerText(), /调用形态[\s\S]*用户集中度/);
 
+  await page.evaluate(() => { window.__stableRankingsChart = document.querySelector('.rankings-trend-svg'); });
+  const beforeStableRefresh = requests.length;
+  await page.getByRole('button', { name: '刷新平台数据' }).click();
+  await page.waitForFunction(count => {
+    const button = document.querySelector('[aria-label="刷新平台数据"]');
+    return button && !button.disabled && document.querySelector('.rankings-state').textContent === '实时' &&
+      document.querySelector('.rankings-trend-svg');
+  }, beforeStableRefresh);
+  assert.ok(requests.length > beforeStableRefresh);
+  assert.equal(await page.evaluate(() => window.__stableRankingsChart === document.querySelector('.rankings-trend-svg')), true,
+    'unchanged five-second data must not rebuild the chart DOM');
+
   delay = 400;
   await page.getByRole('button', { name: '本周', exact: true }).click();
   await page.getByRole('button', { name: '本月', exact: true }).click();
@@ -132,8 +142,7 @@ try {
   await page.waitForFunction(() => location.hash === '#/rankings' &&
     document.querySelector('.rankings-chart-sub').textContent.includes('过去 7 天'));
   delay = 0;
-  assert.equal(requests.at(-1).period, 'week');
-  assert.equal(requests.at(-1).step, '');
+  await page.waitForFunction(() => document.querySelector('.rankings-state').textContent === '实时');
 
   await page.getByRole('button', { name: '实时', exact: true }).click();
   await page.waitForFunction(() => location.hash === '#/rankings' &&

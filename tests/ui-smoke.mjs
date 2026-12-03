@@ -12,6 +12,7 @@ page.on('pageerror', error => errors.push(error.message));
 const ok = data => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
 const trendQueries = [];
 const modelQueries = [];
+const canvasRequests = [];
 let manyPoints = false;
 let zeroModels = false;
 let singlePoint = false;
@@ -22,6 +23,7 @@ let emptyKeys = false;
 let largeTodayTokens = false;
 await page.route('**/__proxy/**', async route => {
   const p = new URL(route.request().url()).pathname.replace('/__proxy/site', '');
+  if (p.indexOf('/api/v1/canvas') === 0) canvasRequests.push(p);
   if (p === '/api/v1/settings/public') return route.fulfill(ok({ site_name: 'Pp API' }));
   if (p === '/api/v1/model-plaza') return route.fulfill(ok({ description: '测试价格目录', groups: [
     { id: 1, name: '测试分组', description: '主力模型', platform: 'openai', rate_multiplier: 0.1, models: [
@@ -290,7 +292,8 @@ try {
   await page.getByText('Token 使用趋势').waitFor();
   await page.getByText('模型分布').waitFor();
   await page.getByText('最近调用').waitFor();
-  await page.getByRole('button', { name: '生图工作台' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '生图工作台' }).count(), 0,
+    'the production shell must not expose the image workbench');
   assert.equal(await page.locator('.tab.active').getAttribute('data-tab'), 'home');
   assert.match(await page.locator('.dashboard').innerText(), /1\.25 s/);
   assert.match(await page.locator('.dashboard').innerText(), /累计实际/);
@@ -371,6 +374,14 @@ try {
   await page.locator('.dashboard-trend-point').last().dispatchEvent('click');
   assert.match(await page.locator('.dashboard-chart-detail').innerText(), /point-79/);
   assert.equal(await page.evaluate(() => document.querySelector('#view').scrollWidth), await page.evaluate(() => document.querySelector('#view').clientWidth));
+  await page.evaluate(() => App.go('#/image'));
+  await page.waitForFunction(() => location.hash === '#/plaza');
+  assert.equal(await page.locator('.image-page').count(), 0, 'the disabled image route must redirect');
+  assert.equal(await page.locator('.model-tabs button').count(), 3, 'the disabled image tab must be absent');
+  assert.equal(await page.evaluate(async () => {
+    try { await Api.canvasConfig(); return 'unexpected'; } catch (error) { return error.code; }
+  }), 'IMAGE_DISABLED', 'the Canvas API must stay blocked even if called directly');
+  assert.deepEqual(canvasRequests, [], 'the disabled image feature must not preload Canvas');
   await page.getByRole('button', { name: '模型', exact: true }).click();
   await page.locator('.plaza-group').first().waitFor();
   assert.equal(await page.locator('.tab.active').getAttribute('data-tab'), 'plaza');
