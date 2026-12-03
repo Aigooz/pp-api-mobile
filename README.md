@@ -1,6 +1,6 @@
 # Pp API Mobile
 
-Pp API 的第三方 Android 和 iOS 客户端。应用使用原生容器和共享移动界面，不代表 Pp API 官方。当前版本为 `1.41.6`。
+Pp API 的第三方 Android 和 iOS 客户端。应用使用原生容器和共享移动界面，不代表 Pp API 官方。当前版本为 `1.41.7`。
 
 ## 功能
 
@@ -72,7 +72,7 @@ npm run version:check
 npm run version:bump -- patch --reason "修复后向兼容的缺陷"
 ```
 
-脚本会同时更新唯一版本源 `version.json`、iOS 配置、README 和构建号历史。随后运行完整测试、检查签名并创建与当前版本完全一致的标签。以 `v1.41.6` 等标签在本仓库创建正式 Release，上传 `Pp-API-android.apk` 和 `Pp-API-iOS-unsigned.ipa`；等待 GitHub 生成资产 SHA-256 后运行 `node tests/verify-release.mjs v1.41.6 <APK路径>`。`patch`、`minor`、`major` 的适用边界、发布流程和强制校验见 [VERSIONING.md](VERSIONING.md)。旧更新仓库已不可用；仍指向旧更新通道的客户端需先手动安装迁移版本，之后即可从本仓库检查更新。
+脚本会同时更新唯一版本源 `version.json`、iOS 配置、README 和构建号历史。随后运行完整测试、检查签名并创建与当前版本完全一致的标签。以 `v1.41.7` 等标签在本仓库创建正式 Release，上传 `Pp-API-android.apk` 和 `Pp-API-iOS-unsigned.ipa`；等待 GitHub 生成资产 SHA-256 后运行 `node tests/verify-release.mjs v1.41.7 <APK路径>`。`patch`、`minor`、`major` 的适用边界、发布流程和强制校验见 [VERSIONING.md](VERSIONING.md)。旧更新仓库已不可用；仍指向旧更新通道的客户端需先手动安装迁移版本，之后即可从本仓库检查更新。
 
 ## 数据与第三方组件
 

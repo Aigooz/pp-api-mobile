@@ -1244,6 +1244,7 @@ button.dashboard-metric { width: 100%; cursor: pointer; }
 .payment-service-strip > div > span { margin-top: 2px; color: var(--muted); font-size: 9.5px; }
 .payment-service-strip .badge { flex: 0 0 auto; }
 .model-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; padding: 3px; margin-bottom: 14px; border-radius: 8px; background: var(--surface-2); }
+.model-tabs.model-tabs-no-image { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .model-tabs button { min-width: 0; height: 36px; padding: 0 3px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 12px; font-weight: 600; cursor: pointer; white-space: nowrap; }
 .model-tabs button.active { background: var(--surface); color: var(--teal); box-shadow: 0 1px 3px rgba(0, 0, 0, .1); }
 .channel-update-row, .channel-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }

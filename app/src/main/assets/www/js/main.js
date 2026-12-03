@@ -3,6 +3,7 @@
   'use strict';
   var U = global.U;
   var C = global.PagesCore;
+  var imageWorkbenchEnabled = !!(global.PpFeatures && global.PpFeatures.imageWorkbench);
 
   var S = global.S = {
     user: Api.AUTH.user(),
@@ -23,15 +24,19 @@
   var publicGeneration = 0;
   var pageCache = Object.create(null), activePage = null, preloadGeneration = 0;
   var refreshInFlight = null;
-  var cachedRoutes = { '/home': true, '/plaza': true, '/rankings': true, '/channel-status': true, '/image': true, '/chat': true, '/keys': true, '/me': true };
+  var cachedRoutes = { '/home': true, '/plaza': true, '/rankings': true, '/channel-status': true, '/chat': true, '/keys': true, '/me': true };
   var eagerRoutes = { '/home': true, '/plaza': true, '/rankings': true, '/chat': true };
-  var AUTH_ROUTES = ['/home', '/dashboard', '/image', '/chat', '/keys', '/usage', '/me', '/accounts', '/profile',
+  var AUTH_ROUTES = ['/home', '/dashboard', '/chat', '/keys', '/usage', '/me', '/accounts', '/profile',
     '/redeem', '/purchase', '/orders', '/subscriptions', '/affiliate'];
   var routeHistory = [], routeHistoryIndex = -1, restoringAppHistory = false;
   var LIVE_REFRESH_MS = 5000;
-  var PUBLIC_REFRESH_MS = 15000;
+  var PUBLIC_REFRESH_MS = 60000;
   var BALANCE_REFRESH_MS = 5000;
   var liveTimer = null, balanceTimer = null, livePending = false, balancePending = false, liveLastAt = 0;
+  if (imageWorkbenchEnabled) {
+    cachedRoutes['/image'] = true;
+    AUTH_ROUTES.push('/image');
+  }
   var THEMES = [
     { key: 'auto', name: '跟随系统', sub: '自动切换海蓝浅色与深色', colors: ['#0873ca', '#0e1113'] },
     { key: 'ocean', name: '海蓝', sub: '默认主题', colors: ['#0873ca', '#2f607a'] },
@@ -382,16 +387,29 @@
     var paths = Object.keys(eagerRoutes).filter(function (path) {
       return (path !== '/home' || Api.AUTH.isLogged()) && !pageCache[path];
     });
-    // Only the four first-screen routes are warmed. Deferred workbenches are
-    // created on first entry so they cannot compete with visible page data.
-    paths.forEach(function (path) {
-      if (generation === preloadGeneration && view && !pageCache[path]) makePage(path, '');
-    });
+    function scheduleNext(callback) {
+      if (global.requestIdleCallback) global.requestIdleCallback(callback, { timeout: 600 });
+      else setTimeout(callback, 80);
+    }
+    function next() {
+      if (generation !== preloadGeneration || !view) return;
+      var path = paths.shift();
+      if (!path) return;
+      if (!pageCache[path]) makePage(path, '');
+      if (paths.length) scheduleNext(next);
+    }
+    // Warm first-screen routes one at a time after the visible page has paint.
+    scheduleNext(next);
   }
 
   function renderRoute(force) {
     force = force === true;
     var r = parseHash();
+    if (!imageWorkbenchEnabled && r.path === '/image') {
+      history.replaceState(null, '', '#/plaza');
+      r.path = '/plaza';
+      r.param = '';
+    }
     var def = ROUTES[r.path];
     if (!def) { def = ROUTES['/home']; r.path = '/home'; }
     var routeKey = r.path + (r.path === '/announcements' && r.param ? '/' + r.param : '');
@@ -476,6 +494,7 @@
     go: function (path, replace) {
       if (!path) path = '#/home';
       if (path.charAt(0) !== '#') path = '#' + path;
+      if (!imageWorkbenchEnabled && path === '#/image') path = '#/plaza';
       if (replace) {
         location.replace(path);
         renderRoute(true);
@@ -534,6 +553,7 @@
       });
     },
     canvasSession: function (force) {
+      if (!imageWorkbenchEnabled) return Promise.reject(new Error('生图工作台暂未开放'));
       var identity = Api.AUTH.currentId();
       if (!identity) return Promise.reject(new Error('请先登录后再使用生图'));
       if (!force && App.__canvasJwt && App.__canvasIdentity === identity) {
@@ -563,7 +583,7 @@
       return App.__canvasAuthPromise;
     },
     preloadCanvas: function () {
-      if (!Api.AUTH.isLogged() || App.__canvasPreloadStarted) return Promise.resolve(null);
+      if (!imageWorkbenchEnabled || !Api.AUTH.isLogged() || App.__canvasPreloadStarted) return Promise.resolve(null);
       App.__canvasPreloadStarted = true;
       return Promise.allSettled([Api.canvasConfig(), Api.canvasPrompts(1, 12), App.canvasSession()])
         .then(function (results) {
@@ -946,9 +966,27 @@
     document.addEventListener('dblclick', function (e) { e.preventDefault(); });
   })();
 
-  document.addEventListener('DOMContentLoaded', function () {
-    boot(false);
-  });
+  var featureScriptReady = Promise.resolve();
+  if (imageWorkbenchEnabled && !global.PagesImage) {
+    var featureScript = document.querySelector('script[data-feature-script="imageWorkbench"]');
+    if (featureScript && featureScript.getAttribute('data-src')) {
+      featureScriptReady = new Promise(function (resolve, reject) {
+        var script = document.createElement('script');
+        script.src = featureScript.getAttribute('data-src');
+        script.onload = resolve;
+        script.onerror = function () { reject(new Error('生图模块加载失败')); };
+        document.body.appendChild(script);
+      }).catch(function () {});
+    }
+  }
+  var bootStarted = false;
+  function bootWhenReady() {
+    if (bootStarted) return;
+    bootStarted = true;
+    featureScriptReady.then(function () { boot(false); });
+  }
+
+  document.addEventListener('DOMContentLoaded', bootWhenReady);
   // WebView may already be loaded when scripts run
-  if (document.readyState !== 'loading') boot(false);
+  if (document.readyState !== 'loading') bootWhenReady();
 })(window);

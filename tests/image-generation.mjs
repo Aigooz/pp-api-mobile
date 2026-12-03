@@ -13,6 +13,7 @@ const context = await browser.newContext({ viewport: { width: 390, height: 844 }
 await context.addInitScript(version => {
   localStorage.setItem('pp_api_token', JSON.stringify('fake-access'));
   localStorage.setItem('pp_api_user', JSON.stringify({ id: 1, email: 'image@example.test', balance: 10 }));
+  localStorage.setItem('pp_test_enable_image_workbench', '1');
   localStorage.setItem('pp_api_chat_store_v2:' + encodeURIComponent('email:image@example.test'), JSON.stringify({
     activeId: 'saved-chat', sessions: [{ id: 'saved-chat', title: '保存的文本对话', model: 'text-model', keyId: 1, draft: '对话草稿保持独立',
       messages: [{ role: 'user', content: '之前的问题' }, { role: 'assistant', content: '<svg viewBox="0 0 24 24"><path d="M0 0"/></svg>' }] }]

@@ -3,6 +3,7 @@
   'use strict';
   var U = global.U;
   var S = global.S;
+  var imageWorkbenchEnabled = !!(global.PpFeatures && global.PpFeatures.imageWorkbench);
 
   function h(tag, attrs) {
     var kids = [];
@@ -358,17 +359,18 @@
       h('div', { style: { marginTop: '14px' } },
         h('button', {
           class: 'btn btn-primary btn-block',
+          disabled: imageModel && !imageWorkbenchEnabled,
           onclick: function () {
             U.closeOverlay();
-            if (imageModel) {
-              App.go('#/image');
+            if (imageModel && !imageWorkbenchEnabled) {
+              U.toast('生图工作台暂时关闭', 'err');
               return;
             }
             global.S.chatModel = m.name;
             global.S.useSelectedChatModel = true;
             App.go('#/chat');
           }
-        }, imageModel ? '前往生图工作台' : '用它对话'))
+        }, imageModel && !imageWorkbenchEnabled ? '生图暂不可用' : '用它对话'))
     );
     U.sheet({ title: '模型详情', body: body, actions: [{ label: '关闭', onClick: function () {} }] });
   }
@@ -433,15 +435,19 @@
 
   // ---------------- plaza ----------------
   function modelTabs(active) {
-    return h('div', { class: 'model-tabs', role: 'group', 'aria-label': '模型页面' },
+    var tabs = h('div', {
+      class: 'model-tabs' + (imageWorkbenchEnabled ? '' : ' model-tabs-no-image'),
+      role: 'group', 'aria-label': '模型页面'
+    },
       h('button', { class: active === 'plaza' ? 'active' : '', 'aria-current': active === 'plaza' ? 'page' : null,
         onclick: function () { App.go('#/plaza'); } }, '模型广场'),
-      h('button', { class: active === 'image' ? 'active' : '', 'aria-current': active === 'image' ? 'page' : null,
-        onclick: function () { App.go('#/image'); } }, '生图'),
+      imageWorkbenchEnabled ? h('button', { class: active === 'image' ? 'active' : '', 'aria-current': active === 'image' ? 'page' : null,
+        onclick: function () { App.go('#/image'); } }, '生图') : null,
       h('button', { class: active === 'rankings' ? 'active' : '', 'aria-current': active === 'rankings' ? 'page' : null,
         onclick: function () { App.go('#/rankings'); } }, '平台数据'),
       h('button', { class: active === 'status' ? 'active' : '', 'aria-current': active === 'status' ? 'page' : null,
         onclick: function () { App.go('#/channel-status'); } }, '渠道状态'));
+    return tabs;
   }
 
   function renderPlaza() {
@@ -808,6 +814,7 @@
       paint();
     }
     host.addEventListener('pp:page-plaza-updated', updatePlaza);
+    global.addEventListener('pp:plaza-updated', updatePlaza);
     host.addEventListener('pp:page-activate', function () {
       if (String(gid) !== String(S2.plazaGroup || 0)) { gid = S2.plazaGroup || 0; paint(); }
       clearTimeout(statusTimer);
@@ -820,7 +827,10 @@
       loadStatus();
       paint();
     });
-    host.addEventListener('pp:page-dispose', function () { clearTimeout(statusTimer); });
+    host.addEventListener('pp:page-dispose', function () {
+      clearTimeout(statusTimer);
+      global.removeEventListener('pp:plaza-updated', updatePlaza);
+    });
     updatePlaza();
     paintSort();
     return host;
