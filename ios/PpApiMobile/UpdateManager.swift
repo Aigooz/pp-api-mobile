@@ -37,15 +37,27 @@ final class UpdateManager: NSObject, URLSessionDownloadDelegate {
     private var busy = false
 
     static func currentVersion() -> String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
     }
 
-    static func compare(_ lhs: String, _ rhs: String) -> Int {
-        let left = lhs.split(separator: ".").map { Int($0) ?? 0 }
-        let right = rhs.split(separator: ".").map { Int($0) ?? 0 }
-        for index in 0..<max(left.count, right.count) {
-            let a = index < left.count ? left[index] : 0
-            let b = index < right.count ? right[index] : 0
+    private static func version(fromTag tag: String) -> String? {
+        guard tag.first == "v" else { return nil }
+        let version = String(tag.dropFirst())
+        let pattern = #"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"#
+        guard version.range(of: pattern, options: .regularExpression) != nil else { return nil }
+        return version
+    }
+
+    static func compare(_ lhs: String, _ rhs: String) -> Int? {
+        func components(_ value: String) -> [Substring]? {
+            let pattern = #"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$"#
+            guard value.range(of: pattern, options: .regularExpression) != nil else { return nil }
+            return value.split(separator: ".", omittingEmptySubsequences: false)
+        }
+        guard let left = components(lhs), let right = components(rhs) else { return nil }
+        for index in 0..<3 {
+            let a = left[index], b = right[index]
+            if a.count != b.count { return a.count > b.count ? 1 : -1 }
             if a != b { return a > b ? 1 : -1 }
         }
         return 0
@@ -101,8 +113,11 @@ final class UpdateManager: NSObject, URLSessionDownloadDelegate {
                     self.fail(error?.localizedDescription ?? "无法连接 GitHub 检查更新")
                     return
                 }
-                let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
-                guard Self.compare(version, Self.currentVersion()) > 0 else {
+                guard let version = Self.version(fromTag: tag) else {
+                    self.fail("GitHub 发布标签不符合 SemVer vMAJOR.MINOR.PATCH")
+                    return
+                }
+                guard let comparison = Self.compare(version, Self.currentVersion()), comparison > 0 else {
                     self.releaseInfo = [:]
                     self.savedFile = nil
                     self.state = "current"
@@ -136,7 +151,7 @@ final class UpdateManager: NSObject, URLSessionDownloadDelegate {
         if state == "downloading" && busy { publish("downloading"); return }
         guard let file = savedFile, FileManager.default.fileExists(atPath: file.path),
               let version = releaseInfo["version"] as? String,
-              Self.compare(version, Self.currentVersion()) > 0 else {
+              let comparison = Self.compare(version, Self.currentVersion()), comparison > 0 else {
             if !releaseInfo.isEmpty { publish("available") }
             return
         }

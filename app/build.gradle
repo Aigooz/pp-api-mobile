@@ -7,7 +7,7 @@ plugins {
 def appVersion = new JsonSlurper().parse(rootProject.file('version.json'))
 def appVersionName = String.valueOf(appVersion.version)
 if (!(appVersionName ==~ /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/)) {
-    throw new GradleException("version.json version must use canonical X.Y.Z format: ${appVersionName}")
+    throw new GradleException("version.json version must use strict SemVer 2.0.0 MAJOR.MINOR.PATCH format: ${appVersionName}")
 }
 def appVersionCode = appVersion.versionCode as int
 if (appVersionCode < 1 || appVersionCode > 2100000000) {

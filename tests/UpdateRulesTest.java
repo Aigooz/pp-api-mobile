@@ -17,10 +17,13 @@ public final class UpdateRulesTest {
 
     public static void main(String[] args) {
         require(UpdateRules.compareVersions("1.2.0", "1.1.9") > 0);
-        require(UpdateRules.compareVersions("v2.0.0", "1.99.99") > 0);
-        require(UpdateRules.compareVersions("1.2.3", "v1.2.3") == 0);
+        require(UpdateRules.compareVersions("2.0.0", "1.99.99") > 0);
+        require(UpdateRules.compareVersions("1.2.3", "1.2.3") == 0);
         require(UpdateRules.compareVersions("1.2.2", "1.2.3") < 0);
+        require(UpdateRules.compareVersions("999999999999999999999.0.0", "999999999999999999998.999.999") > 0);
         require(UpdateRules.compareVersions("invalid", "1.2.3") == 0);
+        require(UpdateRules.compareVersions("v1.2.3", "1.2.3") == 0);
+        require(UpdateRules.compareVersions("1.02.3", "1.2.3") == 0);
         UpdateRules.validate("v1.2.3", "1.2.3", URL, HASH, 1024);
         invalid("v1.2.3", "1.2.4", URL, HASH, 1024);
         invalid("v1.2.3", "1.2.3", URL.replace("github.com", "github.com.attacker.test"), HASH, 1024);
@@ -32,6 +35,11 @@ public final class UpdateRulesTest {
         invalid("v1.2.3", "1.2.3", URL, HASH, 0);
         invalid("v1.2.3", "1.2.3", URL, HASH, UpdateRules.MAX_SIZE + 1);
         invalid("v1.2.3-beta", "1.2.3-beta", URL, HASH, 1024);
+        invalid("1.2.3", "1.2.3", URL.replace("v1.2.3/", "1.2.3/"), HASH, 1024);
+        invalid("v1.2", "1.2", URL.replace("v1.2.3/", "v1.2/"), HASH, 1024);
+        invalid("v1.02.3", "1.02.3", URL.replace("v1.2.3/", "v1.02.3/"), HASH, 1024);
+        invalid("v1.2.3+build", "1.2.3+build", URL.replace("v1.2.3/", "v1.2.3+build/"), HASH, 1024);
+        invalid("v1.2.3.4", "1.2.3.4", URL.replace("v1.2.3/", "v1.2.3.4/"), HASH, 1024);
         System.out.println("Update rules: version ordering and release validation passed");
     }
 }

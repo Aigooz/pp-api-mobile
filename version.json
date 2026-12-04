@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "1.41.8",
-  "versionCode": 58,
+  "version": "1.41.9",
+  "versionCode": 59,
   "history": [
     {
       "version": "1.41.4",
@@ -37,6 +37,13 @@
       "kind": "patch",
       "releasedAt": "2026-12-04T09:55:32.316Z",
       "reason": "用量记录新增 IP 地址并精确显示秒级时间"
+    },
+    {
+      "version": "1.41.9",
+      "versionCode": 59,
+      "kind": "patch",
+      "releasedAt": "2026-12-04T11:35:22.746Z",
+      "reason": "用量明细保留 IP 地址并移除最近调用 IP 展示"
     }
   ]
 }

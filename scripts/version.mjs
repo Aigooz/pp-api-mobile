@@ -12,9 +12,18 @@ const androidBuildPath = path.join(root, 'app', 'build.gradle');
 const xcodeProjectPath = path.join(root, 'ios', 'PpApiMobile.xcodeproj', 'project.pbxproj');
 const iosInfoPlistPath = path.join(root, 'ios', 'PpApiMobile', 'Info.plist');
 const readmePath = path.join(root, 'README.md');
-const releaseKinds = new Set(['patch', 'minor', 'major']);
+export const SEMVER_STANDARD = 'SemVer 2.0.0';
+export const RELEASE_KINDS = Object.freeze({
+  patch: 'backward-compatible bug, UI, performance or security fix',
+  minor: 'backward-compatible feature or capability',
+  major: 'breaking incompatibility'
+});
+const releaseKinds = new Set(Object.keys(RELEASE_KINDS));
 const semverPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const releaseTagPattern = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const maxAndroidVersionCode = 2100000000;
+const ZERO = 0n;
+const ONE = 1n;
 
 function fail(message) {
   throw new Error(message);
@@ -27,10 +36,10 @@ function normalizeNewlines(value) {
 export function parseVersion(value, label = 'version') {
   const text = String(value || '');
   const match = semverPattern.exec(text);
-  if (!match) fail(`${label} must use canonical X.Y.Z format without leading zeroes: ${text || '(empty)'}`);
-  const parts = match.slice(1).map(Number);
-  if (!parts.every(Number.isSafeInteger)) fail(`${label} contains a number outside the safe integer range: ${text}`);
-  return parts;
+  if (!match) {
+    fail(`${label} must be exact ${SEMVER_STANDARD} MAJOR.MINOR.PATCH without leading zeroes: ${text || '(empty)'}`);
+  }
+  return match.slice(1).map(part => BigInt(part));
 }
 
 export function compareVersions(left, right) {
@@ -42,20 +51,34 @@ export function compareVersions(left, right) {
   return 0;
 }
 
+export function releaseTag(version) {
+  parseVersion(version, 'release version');
+  return `v${version}`;
+}
+
+export function validateReleaseTag(tag, version) {
+  const text = String(tag || '');
+  const match = releaseTagPattern.exec(text);
+  if (!match) fail(`Release tag must be vMAJOR.MINOR.PATCH without leading zeroes: ${text || '(empty)'}`);
+  parseVersion(version, 'version.json version');
+  if (text !== `v${version}`) fail(`Release tag ${text} must exactly match version.json (v${version})`);
+  return text;
+}
+
 export function nextVersion(current, kind) {
-  if (!releaseKinds.has(kind)) fail(`Unknown release kind "${kind}". Use patch, minor or major.`);
+  if (!releaseKinds.has(kind)) {
+    fail(`Unknown release kind "${kind}". Use patch (fix), minor (feature) or major (breaking).`);
+  }
   let [major, minor, patch] = parseVersion(current, 'current version');
   if (kind === 'major') {
-    major += 1;
-    minor = 0;
-    patch = 0;
+    major += ONE;
+    minor = ZERO;
+    patch = ZERO;
   } else if (kind === 'minor') {
-    minor += 1;
-    patch = 0;
-  } else if (patch < Number.MAX_SAFE_INTEGER) {
-    patch += 1;
+    minor += ONE;
+    patch = ZERO;
   } else {
-    fail('Patch version cannot be incremented further.');
+    patch += ONE;
   }
   const value = `${major}.${minor}.${patch}`;
   parseVersion(value, 'next version');
@@ -184,6 +207,26 @@ function gitHasTag(tag) {
   return result.stdout.trim() === tag;
 }
 
+function git(args, label) {
+  const result = spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  if (result.status !== 0) fail(`${label}: ${result.stderr.trim() || result.stdout.trim() || 'Git command failed'}`);
+  return result.stdout.trim();
+}
+
+function requireReleasedTagForBump(version) {
+  const tag = releaseTag(version);
+  if (!gitHasTag(tag)) {
+    fail(`Current version ${tag} is not tagged yet. Create and release ${tag} before bumping again.`);
+  }
+  const type = git(['cat-file', '-t', `refs/tags/${tag}`], `Unable to inspect ${tag}`);
+  if (type !== 'tag') fail(`${tag} must be an annotated SemVer release tag`);
+  const ancestor = spawnSync('git', ['merge-base', '--is-ancestor', `refs/tags/${tag}^{commit}`, 'HEAD'], {
+    cwd: root,
+    encoding: 'utf8'
+  });
+  if (ancestor.status !== 0) fail(`${tag} must point to the current release history (an ancestor of HEAD)`);
+}
+
 function parseBumpArguments(args) {
   const kind = args.find(argument => !argument.startsWith('-'));
   const reasonIndex = args.indexOf('--reason');
@@ -201,9 +244,7 @@ function parseBumpArguments(args) {
 async function bumpVersion(args) {
   const document = await checkVersionState();
   const { kind, reason, dryRun } = parseBumpArguments(args);
-  if (!gitHasTag(`v${document.version}`)) {
-    fail(`Current version v${document.version} is not tagged yet. Tag or release it before bumping again.`);
-  }
+  requireReleasedTagForBump(document.version);
   const version = nextVersion(document.version, kind);
   const versionCode = document.versionCode + 1;
   const next = {
@@ -235,8 +276,27 @@ async function bumpVersion(args) {
   process.stdout.write(`Bumped ${document.version} (${document.versionCode}) -> ${version} (${versionCode})\n`);
 }
 
+async function createVersionTag() {
+  const document = await checkVersionState();
+  const tag = releaseTag(document.version);
+  if (gitHasTag(tag)) fail(`Release tag ${tag} already exists and must never be reused`);
+  const trackedChanges = git(['status', '--porcelain', '--untracked-files=no'], 'Unable to inspect the worktree');
+  if (trackedChanges) fail('Commit all tracked release changes before creating the version tag');
+  git(['tag', '-a', tag, '-m', `Release ${tag}`], `Unable to create ${tag}`);
+  process.stdout.write(`Created annotated release tag ${tag}\n`);
+}
+
+async function checkVersionTag(args) {
+  if (args.length > 1) fail('Specify at most one release tag');
+  const document = await checkVersionState();
+  const tag = args[0] || process.env.GITHUB_REF_NAME || '';
+  if (!tag) fail('Specify the release tag, for example v1.41.8');
+  validateReleaseTag(tag, document.version);
+  process.stdout.write(`Release tag ${tag} exactly matches ${SEMVER_STANDARD} version ${document.version}\n`);
+}
+
 function usage() {
-  return 'Usage: node scripts/version.mjs check | bump <patch|minor|major> --reason "..." [--dry-run]';
+  return 'Usage: node scripts/version.mjs check | bump <patch|minor|major> --reason "..." [--dry-run] | tag | check-tag <vX.Y.Z>';
 }
 
 async function main() {
@@ -248,6 +308,14 @@ async function main() {
   }
   if (command === 'bump') {
     await bumpVersion(args);
+    return;
+  }
+  if (command === 'tag') {
+    await createVersionTag();
+    return;
+  }
+  if (command === 'check-tag') {
+    await checkVersionTag(args);
     return;
   }
   fail(usage());

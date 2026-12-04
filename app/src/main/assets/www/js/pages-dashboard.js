@@ -527,7 +527,6 @@
             return h('div', { class: 'dashboard-recent-row' },
               h('div', { class: 'dashboard-recent-info' }, h('strong', null, item.model || '请求'),
                 h('small', { class: 'recent-time' }, U.datetimeSeconds(item.created_at)),
-                h('small', { class: 'recent-ip' }, 'IP ' + (global.UsageAnalysis.recordIp(item) || '—')),
                 h('small', { class: 'recent-tokens' }, '↓' + token(tok.input) + ' ↑' + token(tok.output) + ' ⚙' + token(tok.cache)),
                 lat ? h('small', { class: 'recent-latency' },
                   lat.first != null ? h('span', { class: 'latency-' + (latLevels.first || 'unknown') },

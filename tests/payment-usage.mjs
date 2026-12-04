@@ -101,11 +101,11 @@ try {
   ]);
   const recentMetadata = await page.locator('.dashboard-recent-row').evaluateAll(rows => rows.map(row => ({
     time: row.querySelector('.recent-time')?.textContent.trim(),
-    ip: row.querySelector('.recent-ip')?.textContent.trim()
+    hasIp: !!row.querySelector('.recent-ip')
   })));
   assert.deepEqual(recentMetadata, [
-    { time: '2026-01-01 10:15:59', ip: 'IP 2001:db8::3' },
-    { time: '2026-01-01 10:15:00', ip: 'IP 203.0.113.2' }
+    { time: '2026-01-01 10:15:59', hasIp: false },
+    { time: '2026-01-01 10:15:00', hasIp: false }
   ]);
   assert.equal(usageQueries.filter(q => q.get('page_size') === '500').length, 2);
   assert.equal(usageQueries.at(-1).get('page'), '2');

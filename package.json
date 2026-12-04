@@ -8,7 +8,9 @@
     "test:ios-layout": "node tests/ios-layout.mjs",
     "test:live": "node tests/live-readonly.mjs",
     "version:check": "node scripts/version.mjs check",
-    "version:bump": "node scripts/version.mjs bump"
+    "version:bump": "node scripts/version.mjs bump",
+    "version:tag": "node scripts/version.mjs tag",
+    "version:check-tag": "node scripts/version.mjs check-tag"
   },
   "devDependencies": {
     "katex": "0.19.1",
