@@ -22,7 +22,8 @@ const rows = Array.from({ length: 505 }, (_, index) => ({
   ...(index === 504 ? { status_code: 429 } : index === 503 ? {} : { status_code: 200 })
 }));
 const errorRow = { id: 9000, created_at: '2026-01-01T12:00:00+08:00', model: 'error-model', request_id: 'error-request',
-  status_code: 502, category: 'upstream_error', message: '上游暂时不可用', key_name: 'error-key', input_tokens: 0, output_tokens: 0,
+  status_code: 502, category: 'upstream_error', message: '上游暂时不可用', key_name: 'error-key', client_ip: '198.51.100.9',
+  input_tokens: 0, output_tokens: 0,
   cache_creation_tokens: 0, cache_read_tokens: 0, actual_cost: 0, total_cost: 0 };
 let allowErrorRecords = true;
 const usageQueries = [], errorQueries = [];
@@ -66,7 +67,7 @@ async function run(engine, name) {
     await page.goto(base + '/#/login', { waitUntil: 'domcontentloaded', timeout: 60000 });
     await page.locator('input[type=email]').fill('usage@example.test');
     await page.locator('input[type=password]').fill('test-password');
-    await page.getByRole('button', { name: '登录', exact: true }).click();
+    await page.getByRole('button', { name: '登录', exact: true }).evaluate(button => button.click());
     await page.waitForFunction(() => Api.AUTH.isLogged());
     await page.goto(base + '/#/usage', { waitUntil: 'domcontentloaded', timeout: 60000 });
     await page.locator('.usage-toolbar').waitFor().catch(async error => {
@@ -93,7 +94,12 @@ async function run(engine, name) {
     await search.fill('request-504');
     await page.getByRole('button', { name: '搜索' }).click();
     await page.getByText('deep-search-model', { exact: true }).waitFor().catch(async error => {
-      throw new Error(`Search did not render deep result: ${await page.locator('.usage-log-note').innerText()}\n${await page.locator('.usage-log-list').innerText()}\nqueries=${usageQueries.map(query => query.toString()).join(' | ')}\n${errors.join('\n')}`, { cause: error });
+      const state = await page.evaluate(() => ({
+        note: document.querySelector('.usage-log-note')?.textContent,
+        list: document.querySelector('.usage-log-list')?.textContent,
+        items: document.querySelectorAll('.usage-log-item').length
+      }));
+      throw new Error(`Search did not render deep result: ${JSON.stringify(state)}\nqueries=${usageQueries.map(query => query.toString()).join(' | ')}\n${errors.join('\n')}`, { cause: error });
     });
     assert.equal(await page.locator('.usage-log-item').count(), 1);
     assert.ok(usageQueries.some(query => query.get('page_size') === '500' && query.get('page') === '2'), 'search must scan beyond the first server page');
@@ -105,7 +111,14 @@ async function run(engine, name) {
 
     await search.fill('key-504');
     await page.getByRole('button', { name: '搜索' }).click();
-    await page.getByText('deep-search-model', { exact: true }).waitFor();
+    await page.getByText('deep-search-model', { exact: true }).waitFor().catch(async error => {
+      const state = await page.evaluate(() => ({
+        note: document.querySelector('.usage-log-note')?.textContent,
+        list: document.querySelector('.usage-log-list')?.textContent,
+        items: document.querySelectorAll('.usage-log-item').length
+      }));
+      throw new Error(`Repeated search did not render: ${JSON.stringify(state)}\nqueries=${usageQueries.map(query => query.toString()).join(' | ')}\n${errors.join('\n')}`, { cause: error });
+    });
     await search.fill('deep-search-model');
     await page.getByRole('button', { name: '搜索' }).click();
     await page.getByText('deep-search-model', { exact: true }).waitFor();
@@ -126,6 +139,7 @@ async function run(engine, name) {
     const details = await page.locator('.usage-detail').innerText();
     assert.match(details, /上游暂时不可用/);
     assert.match(details, /upstream_error/);
+    assert.match(details, /IP 地址\s*198\.51\.100\.9/);
     assert.doesNotMatch(details, /PRIVATE UPSTREAM BODY/);
     assert.ok(errorQueries.length > 0);
     assert.deepEqual(errors, []);

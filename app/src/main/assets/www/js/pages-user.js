@@ -705,6 +705,7 @@
       body.replaceChildren(h('strong', { class: 'usage-detail-model' }, pick(row, 'model', 'model_name') || '请求'),
         h('dl', { class: 'usage-detail-meta' },
           value('调用时间', U.datetimeSeconds(pick(row, 'created_at', 'timestamp', 'time'))),
+          value('IP 地址', analysis.recordIp(row)),
           value('状态', ({ success: '成功', error: '异常', unknown: '未提供' })[status] + (code ? ' · ' + code : '')),
           usageKeyName(row) ? value('令牌', usageKeyName(row)) : null,
           (pick(row.group, 'name') || row.group_name) ? value('分组', pick(row.group, 'name') || row.group_name) : null),
@@ -735,7 +736,9 @@
     if (fetchable) Api.usageDetail(id, errorLog).then(function (detail) {
       if (!panel.box.isConnected || !current()) return;
       if (!detail || String(detail.id) !== id) throw new Error('详情不可用');
-      paint(Object.assign({}, log, detail));
+      var merged = Object.assign({}, log, detail);
+      if (!analysis.recordIp(merged)) merged.ip_address = analysis.recordIp(log);
+      paint(merged);
     }).catch(function () {
       if (panel.box.isConnected && current()) paint(log, '详细数据暂不可用，已保留列表记录。');
     });
@@ -857,6 +860,7 @@
         var status = errorLog ? 'error' : analysis.recordStatus(row);
         var model = pick(row, 'model', 'model_name') || '请求';
         var tok = analysis.tokenBreakdown(row), lat = analysis.latency(row), levels = analysis.latencyLevels(lat);
+        var ip = analysis.recordIp(row) || '—';
         function n(field) { return analysis.metricNumber(row, [field]); }
         function token(value) { return value == null ? '—' : U.tokens(value); }
         var input = n('input_tokens'), output = n('output_tokens'), total = n('total_tokens');
@@ -870,8 +874,8 @@
             h('span', { class: 'usage-log-main' },
               h('span', { class: 'usage-log-title' }, h('strong', null, model),
                 h('b', null, usageAmount(n('actual_cost'))), h('i', { class: 'usage-log-chevron', html: U.ic('chevron', 15), 'aria-hidden': 'true' })),
-              h('span', { class: 'usage-log-sub' }, [U.datetime(pick(row, 'created_at', 'timestamp', 'time')),
-                pick(row.group, 'name') || pick(row, 'group_name', 'group.name'), usageKeyName(row)].filter(Boolean).join(' · ')))),
+              h('span', { class: 'usage-log-sub' }, [U.datetimeSeconds(pick(row, 'created_at', 'timestamp', 'time')),
+                'IP ' + ip, pick(row.group, 'name') || pick(row, 'group_name', 'group.name'), usageKeyName(row)].filter(Boolean).join(' · ')))),
           h('span', { class: 'usage-token-strip' },
             h('span', null, '输入 ', h('b', null, token(input))), h('span', null, '输出 ', h('b', null, token(output))),
             h('span', null, '缓存 ', h('b', null, token(cache))), h('span', { class: 'usage-token-total' }, '总计 ', h('b', null, token(total)))),
@@ -1088,7 +1092,11 @@
     function refreshVisible() {
       clearTimeout(refreshTimer);
       if (!App.isPageActive(page) || refreshPending) return;
-      if (document.hidden || !appliedRange || !appliedRange.wholeDays) { refreshTimer = setTimeout(refreshVisible, 5000); return; }
+      if (document.hidden || !appliedRange || !appliedRange.wholeDays || logBusy || searchFilter || search.value.trim() ||
+          statusFilter !== 'all' || logPage !== 1 || U.hasOverlay()) {
+        refreshTimer = setTimeout(refreshVisible, 5000);
+        return;
+      }
       refreshPending = true;
       load(true).finally(function () {
         refreshPending = false;

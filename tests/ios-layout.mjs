@@ -173,7 +173,17 @@ try {
         await page.locator('main').evaluate(node => { node.scrollTop = 0; });
         if (route === 'purchase') await page.locator('.payment-plan-choice').first().waitFor();
         if (route === 'plaza') {
-          await page.locator('.plaza-group').first().waitFor();
+          await page.locator('.plaza-group').first().waitFor().catch(async error => {
+            const state = await page.evaluate(() => ({
+              plazaLoading: S.plazaLoading,
+              plazaKeys: S.plaza && Object.keys(S.plaza),
+              groupCount: S.plaza && Array.isArray(S.plaza.groups) ? S.plaza.groups.length : null,
+              groupElements: document.querySelectorAll('.plaza-group').length,
+              text: document.querySelector('main')?.innerText.slice(0, 1000)
+            }));
+            console.error(JSON.stringify({ state, errors }, null, 2));
+            throw error;
+          });
           await page.waitForTimeout(250);
         }
         await inspect(page, `${id}-${route.replace('/', '-')}`);

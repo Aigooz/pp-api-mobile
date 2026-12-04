@@ -31,6 +31,55 @@
     }
     return null;
   }
+  var IP_FIELDS = ['ip_address', 'client_ip', 'ip', 'ipAddress', 'clientIp', 'client_ip_address', 'request_ip',
+    'requestIp', 'remote_ip', 'remoteIp', 'source_ip', 'sourceIp', 'x_forwarded_for', 'xForwardedFor',
+    'forwarded_for', 'forwardedFor', 'x-forwarded-for', 'x-real-ip', 'address'];
+  function ipValue(value, depth) {
+    if (value === null || value === undefined || value === '') return null;
+    depth = depth || 0;
+    if (depth > 3) return null;
+    if (Array.isArray(value)) {
+      for (var i = 0; i < value.length; i++) {
+        var item = ipValue(value[i], depth + 1);
+        if (item) return item;
+      }
+      return null;
+    }
+    if (typeof value === 'object') {
+      for (var j = 0; j < IP_FIELDS.length; j++) {
+        var nested = ipValue(value[IP_FIELDS[j]], depth + 1);
+        if (nested) return nested;
+      }
+      return null;
+    }
+    var text = String(value).trim();
+    if (!text || text === '-' || text === '—') return null;
+    if ((text.charAt(0) === '{' && text.charAt(text.length - 1) === '}') ||
+        (text.charAt(0) === '[' && text.charAt(text.length - 1) === ']')) {
+      try {
+        var parsed = ipValue(JSON.parse(text), depth + 1);
+        if (parsed) return parsed;
+      } catch (error) {}
+    }
+    text = text.split(',')[0].trim().replace(/^["']|["']$/g, '');
+    if (!text || /^(?:unknown|n\/a|null)$/i.test(text)) return null;
+    var mapped = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/i.exec(text);
+    if (mapped) text = mapped[1];
+    return text.length > 80 ? text.slice(0, 80) + '…' : text;
+  }
+  function recordIp(row) {
+    if (!row) return null;
+    for (var i = 0; i < IP_FIELDS.length; i++) {
+      var direct = ipValue(row[IP_FIELDS[i]], 0);
+      if (direct) return direct;
+    }
+    var containers = ['client', 'request', 'metadata', 'meta', 'context', 'other', 'details', 'headers', 'request_headers'];
+    for (var j = 0; j < containers.length; j++) {
+      var nested = ipValue(row[containers[j]], 0);
+      if (nested) return nested;
+    }
+    return null;
+  }
   function recordStatus(row) {
     var code = metricNumber(row, ['status_code', 'http_status', 'statusCode']);
     var text = String(row.status == null ? '' : row.status).trim().toLowerCase();
@@ -202,6 +251,7 @@
 
   global.UsageAnalysis = { parseRange: parseRange, fetchRecords: fetchRecords, aggregate: aggregate, values: values,
     isErrorRecord: isErrorRecord, recordStatus: recordStatus, metricNumber: metricNumber,
+    recordIp: recordIp,
     latency: latency, latencyLevel: latencyLevel, latencyLevels: latencyLevels,
     tokenBreakdown: tokenBreakdown, ms: ms };
 })(window);

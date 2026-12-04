@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "1.41.7",
-  "versionCode": 57,
+  "version": "1.41.8",
+  "versionCode": 58,
   "history": [
     {
       "version": "1.41.4",
@@ -30,6 +30,13 @@
       "kind": "patch",
       "releasedAt": "2026-12-03T11:02:30.684Z",
       "reason": "彻底关闭生图入口并优化平台数据加载性能"
+    },
+    {
+      "version": "1.41.8",
+      "versionCode": 58,
+      "kind": "patch",
+      "releasedAt": "2026-12-04T09:55:32.316Z",
+      "reason": "用量记录新增 IP 地址并精确显示秒级时间"
     }
   ]
 }

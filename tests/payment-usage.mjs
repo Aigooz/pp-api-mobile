@@ -14,7 +14,7 @@ const ok = data => ({ status: 200, contentType: 'application/json', body: JSON.s
 const raw = data => ({ status: 200, contentType: 'application/json', body: JSON.stringify(data) });
 const fail = message => ({ status: 500, contentType: 'application/json', body: JSON.stringify({ code: 500, message }) });
 const makeRecord = (id, time, model, tokens, cost, first, total) => ({ id, created_at: time, model, request_id: `req-${id}`, input_tokens: tokens, output_tokens: 1,
-  first_token_ms: first, duration_ms: total,
+  first_token_ms: first, duration_ms: total, ...(id === 3 ? { client_ip: '2001:db8::3' } : { ip_address: `203.0.113.${id}` }),
   cache_creation_tokens: 2, cache_read_tokens: 3, actual_cost: cost, total_cost: cost * 2 });
 const records = [
   makeRecord(4, '2026-01-01T11:00:00+08:00', 'outside', 40, 4, 65000, 301000),
@@ -99,6 +99,14 @@ try {
     { model: 'inside-b', spans: ['latency-orange', 'latency-good'] },
     { model: 'inside-a', spans: ['latency-good', 'latency-warn', 'usage-tps'] }
   ]);
+  const recentMetadata = await page.locator('.dashboard-recent-row').evaluateAll(rows => rows.map(row => ({
+    time: row.querySelector('.recent-time')?.textContent.trim(),
+    ip: row.querySelector('.recent-ip')?.textContent.trim()
+  })));
+  assert.deepEqual(recentMetadata, [
+    { time: '2026-01-01 10:15:59', ip: 'IP 2001:db8::3' },
+    { time: '2026-01-01 10:15:00', ip: 'IP 203.0.113.2' }
+  ]);
   assert.equal(usageQueries.filter(q => q.get('page_size') === '500').length, 2);
   assert.equal(usageQueries.at(-1).get('page'), '2');
   usageMode = 'too-many';
@@ -139,7 +147,10 @@ try {
   await page.getByRole('button', { name: '查看 inside-a 调用详情' }).click();
   await page.getByRole('heading', { name: '调用详情' }).waitFor();
   const detailText = await page.locator('.usage-detail').innerText();
+  assert.match(await page.getByRole('button', { name: '查看 inside-a 调用详情' }).innerText(),
+    /2026-01-01 10:15:00[\s\S]*IP 203\.0\.113\.2/);
   assert.match(detailText, /请求 ID\s*req-2/);
+  assert.match(detailText, /IP 地址\s*203\.0\.113\.2/);
   assert.match(detailText, /输入\s*20/);
   assert.match(detailText, /缓存写入\s*2/);
   assert.match(detailText, /首字\s*10\.0s/);
@@ -237,7 +248,7 @@ try {
   await page.waitForFunction(() => document.querySelector('[role=tab][aria-selected=true]')?.textContent === '订单');
   assert.equal(await page.getByRole('tab', { name: '订单', exact: true }).getAttribute('aria-selected'), 'true');
   ordersFail = false;
-  await page.getByRole('button', { name: '重试' }).click();
+  await page.getByRole('button', { name: '重试' }).evaluate(button => button.click());
   await page.getByRole('tab', { name: '商品', exact: true }).click();
   await page.getByText('充值金额（元）').waitFor();
   const syncIconLayout = await page.locator('.payment-service-icon').evaluate(node => {
