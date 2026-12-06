@@ -592,8 +592,9 @@
         });
     },
     refreshPublic: function () { return loadPublic(); },
-    refreshUser: function () {
+    refreshUser: function (options) {
       if (!Api.AUTH.isLogged()) { S.user = null; return Promise.resolve(null); }
+      var propagateErrors = options === true || !!(options && options.propagateErrors);
       var context = Api.AUTH.context();
       return Api.me().then(function (u) {
         if (!Api.AUTH.matches(context)) return null;
@@ -607,23 +608,36 @@
           S.keys = [];
           if (AUTH_ROUTES.indexOf(currentPath) >= 0) renderRoute(true);
         }
+        if (propagateErrors) throw e;
         return null;
       });
     },
     refreshCurrent: function () {
       if (refreshInFlight) return refreshInFlight;
       var path = currentPath;
-      var publicTask = loadPublic();
-      var userTask = Api.AUTH.isLogged() ? App.refreshUser() : Promise.resolve(null);
-      var activeTask = Promise.resolve();
+      var tasks = [{ name: 'public', promise: loadPublic(true) }];
+      if (Api.AUTH.isLogged()) tasks.push({ name: 'user', promise: App.refreshUser({ propagateErrors: true }) });
       if (activePage) pageEvent(activePage, 'refresh');
-      if (path === '/home' || path === '/dashboard') activeTask = global.__ppLiveRefresh ? global.__ppLiveRefresh('manual') : Promise.resolve();
-      refreshInFlight = Promise.all([publicTask, userTask, activeTask]).catch(function () {
-        return null;
-      }).then(function () {
+      if ((path === '/home' || path === '/dashboard') && global.__ppLiveRefresh) {
+        tasks.push({ name: 'live', promise: global.__ppLiveRefresh('manual') });
+      }
+      refreshInFlight = Promise.all(tasks.map(function (task) {
+        return Promise.resolve(task.promise).then(function () {
+          return { name: task.name, ok: true };
+        }, function (error) {
+          return { name: task.name, ok: false, error: error };
+        });
+      })).then(function (results) {
         refreshInFlight = null;
-        global.dispatchEvent(new CustomEvent('pp:manual-refreshed', { detail: { at: Date.now(), path: path } }));
-        return true;
+        var result = { ok: true, partial: false, failed: [], succeeded: [] };
+        results.forEach(function (item) {
+          if (item.ok) result.succeeded.push(item.name);
+          else result.failed.push({ name: item.name, error: item.error });
+        });
+        result.ok = result.failed.length === 0;
+        result.partial = result.failed.length > 0 && result.succeeded.length > 0;
+        global.dispatchEvent(new CustomEvent('pp:manual-refreshed', { detail: { at: Date.now(), path: path, result: result } }));
+        return result;
       });
       return refreshInFlight;
     }
@@ -657,7 +671,7 @@
     }
   });
 
-  function loadPublic() {
+  function loadPublic(propagateErrors) {
     var generation = ++publicGeneration;
     return Promise.all([
       Api.settings().then(function (s) {
@@ -666,7 +680,9 @@
         if (s && s.registration_enabled === false) ROUTES['/register'] = ROUTES['/register'];
         document.title = (s && s.site_name) || 'Pp API';
         if (currentPath === '/home' && !S.user) renderRoute(true);
-      }).catch(function () {}),
+      }).catch(function (error) {
+        if (propagateErrors) throw error;
+      }),
       Api.plaza(true).then(function (p) {
         if (generation !== publicGeneration) return;
         S.plaza = p;
@@ -674,10 +690,11 @@
         if (pageCache['/plaza']) pageEvent(pageCache['/plaza'], 'plaza-updated');
         global.dispatchEvent(new CustomEvent('pp:plaza-updated', { detail: { plaza: p } }));
         if (currentPath === '/home' && !S.user) renderRoute(true);
-      }).catch(function () {
+      }).catch(function (error) {
         if (generation !== publicGeneration) return;
         S.plazaLoading = false;
         if (pageCache['/plaza']) pageEvent(pageCache['/plaza'], 'plaza-updated');
+        if (propagateErrors) throw error;
       })
     ]);
   }

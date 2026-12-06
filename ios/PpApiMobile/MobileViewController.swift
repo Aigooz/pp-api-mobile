@@ -3,8 +3,12 @@ import WebKit
 
 final class MobileViewController: UIViewController, WKNavigationDelegate {
     private let bridge = NativeBridge()
-    private let updater = UpdateManager()
+    private let updater = UpdateManager.shared
     private var webView: WKWebView!
+    private var localEntryURL: URL?
+    private var localResourceRoot: URL?
+    private var webContentRecoveryAttempts = 0
+    private let loadErrorLabel = UILabel()
     private var statusBarStyle: UIStatusBarStyle = .darkContent
     private let statusBarGlass = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
     private let statusBarTint = UIView()
@@ -76,6 +80,14 @@ final class MobileViewController: UIViewController, WKNavigationDelegate {
         view.addSubview(bottomTint)
         statusBarTint.layer.addSublayer(statusBarEdge)
         bottomTint.layer.addSublayer(bottomEdge)
+        loadErrorLabel.text = "客户端资源暂不可用，请重新安装应用。"
+        loadErrorLabel.textColor = .secondaryLabel
+        loadErrorLabel.textAlignment = .center
+        loadErrorLabel.numberOfLines = 0
+        loadErrorLabel.translatesAutoresizingMaskIntoConstraints = false
+        loadErrorLabel.isHidden = true
+        view.addSubview(loadErrorLabel)
+        view.bringSubviewToFront(loadErrorLabel)
 
         NSLayoutConstraint.activate([
             webView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -97,7 +109,10 @@ final class MobileViewController: UIViewController, WKNavigationDelegate {
             bottomTint.leadingAnchor.constraint(equalTo: bottomGlass.leadingAnchor),
             bottomTint.trailingAnchor.constraint(equalTo: bottomGlass.trailingAnchor),
             bottomTint.topAnchor.constraint(equalTo: bottomGlass.topAnchor),
-            bottomTint.bottomAnchor.constraint(equalTo: bottomGlass.bottomAnchor)
+            bottomTint.bottomAnchor.constraint(equalTo: bottomGlass.bottomAnchor),
+            loadErrorLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 28),
+            loadErrorLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -28),
+            loadErrorLabel.centerYAnchor.constraint(equalTo: view.centerYAnchor)
         ])
 
         bridge.webView = webView
@@ -106,6 +121,9 @@ final class MobileViewController: UIViewController, WKNavigationDelegate {
             showLoadError()
             return
         }
+        localResourceRoot = www
+        localEntryURL = entry
+        hideLoadError()
         webView.loadFileURL(entry, allowingReadAccessTo: www)
     }
 
@@ -122,9 +140,9 @@ final class MobileViewController: UIViewController, WKNavigationDelegate {
 
     // MARK: - In-app updater
 
-    func handleUpdate(_ action: String) {
+    func handleUpdate(_ action: String, checkID: Int? = nil) {
         switch action {
-        case "updateCheck": updater.check()
+        case "updateCheck": updater.check(requestedCheckID: checkID)
         case "updateDownload": updater.startDownload()
         case "updateInstall": updater.install()
         case "updateResume": updater.resume()
@@ -225,8 +243,14 @@ final class MobileViewController: UIViewController, WKNavigationDelegate {
     }
 
     func openExternal(_ url: URL) {
-        guard let scheme = url.scheme?.lowercased(), ["https", "http", "mailto"].contains(scheme) else { return }
-        UIApplication.shared.open(url)
+        guard let scheme = url.scheme?.lowercased(), ["https", "mailto"].contains(scheme) else {
+            presentOpenError()
+            return
+        }
+        UIApplication.shared.open(url, options: [:]) { [weak self] success in
+            guard !success else { return }
+            DispatchQueue.main.async { self?.presentOpenError() }
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction,
@@ -235,7 +259,7 @@ final class MobileViewController: UIViewController, WKNavigationDelegate {
             decisionHandler(.cancel)
             return
         }
-        if url.isFileURL, let root = Bundle.main.resourceURL?.appendingPathComponent("www", isDirectory: true),
+        if url.isFileURL, let root = localResourceRoot,
            url.standardizedFileURL.path.hasPrefix(root.standardizedFileURL.path + "/") {
             decisionHandler(.allow)
             return
@@ -246,16 +270,59 @@ final class MobileViewController: UIViewController, WKNavigationDelegate {
         decisionHandler(.cancel)
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        bridge.cancelAllRequests()
+        hideLoadError()
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        webContentRecoveryAttempts = 0
         applyInsets()
+        hideLoadError()
     }
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        if isNavigationCancellation(error) { return }
         showLoadError()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        if isNavigationCancellation(error) { return }
         showLoadError()
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard let entry = localEntryURL, let root = localResourceRoot,
+              FileManager.default.fileExists(atPath: entry.path) else {
+            showLoadError()
+            return
+        }
+        guard webContentRecoveryAttempts < 3 else {
+            showLoadError()
+            return
+        }
+        webContentRecoveryAttempts += 1
+        bridge.cancelAllRequests()
+        webView.stopLoading()
+        hideLoadError()
+        let target = entryWithCurrentFragment(entry)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+            self?.webView?.loadFileURL(target, allowingReadAccessTo: root)
+        }
+    }
+
+    private func entryWithCurrentFragment(_ entry: URL) -> URL {
+        guard let fragment = webView.url?.fragment, !fragment.isEmpty,
+              var components = URLComponents(url: entry, resolvingAgainstBaseURL: false) else {
+            return entry
+        }
+        components.fragment = fragment
+        return components.url ?? entry
+    }
+
+    private func isNavigationCancellation(_ error: Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled
     }
 
     private func applyInsets() {
@@ -268,18 +335,23 @@ final class MobileViewController: UIViewController, WKNavigationDelegate {
 
     private func showLoadError() {
         guard isViewLoaded else { return }
-        let label = UILabel()
-        label.text = "客户端资源暂不可用，请重新安装应用。"
-        label.textColor = .secondaryLabel
-        label.textAlignment = .center
-        label.numberOfLines = 0
-        label.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(label)
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 28),
-            label.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -28),
-            label.centerYAnchor.constraint(equalTo: view.centerYAnchor)
-        ])
+        loadErrorLabel.isHidden = false
+        view.bringSubviewToFront(loadErrorLabel)
+    }
+
+    private func hideLoadError() {
+        loadErrorLabel.isHidden = true
+    }
+
+    private func presentOpenError() {
+        guard presentedViewController == nil else { return }
+        let alert = UIAlertController(
+            title: "无法打开链接",
+            message: "请检查链接格式，或稍后重试。",
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "知道了", style: .default))
+        present(alert, animated: true)
     }
 
     private static let nativeShim = #"""
@@ -296,15 +368,18 @@ final class MobileViewController: UIViewController, WKNavigationDelegate {
         device: () => JSON.stringify({ model: 'iPhone', brand: 'Apple', release: navigator.userAgent, app: window.__ppVersion, platform: 'ios' }),
         statusBar: (color, darkIcons) => send({ action: 'statusBar', color, darkIcons }),
         keepAwake: on => send({ action: 'keepAwake', on }),
-          back: () => send({ action: 'back' }),
-          updateCheck: () => send({ action: 'updateCheck' }),
-          updateDownload: () => send({ action: 'updateDownload' }),
-          updateInstall: () => send({ action: 'updateInstall' }),
-          updateResume: () => send({ action: 'updateResume' }),
-          updateCancel: () => send({ action: 'updateCancel' }),
-          updateProgress: () => window.__ppUpdateSnapshot || '{}',
-          updateNotificationState: () => 'disabled',
-          updateEnableNotifications: () => {},
+        back: () => send({ action: 'back' }),
+        updateCheck: (manual, ticket) => send({
+          action: 'updateCheck',
+          check_id: Number.isSafeInteger(ticket) && ticket > 0 ? ticket : null
+        }),
+        updateDownload: () => send({ action: 'updateDownload' }),
+        updateInstall: () => send({ action: 'updateInstall' }),
+        updateResume: () => send({ action: 'updateResume' }),
+        updateCancel: () => send({ action: 'updateCancel' }),
+        updateProgress: () => window.__ppUpdateSnapshot || '{}',
+        updateNotificationState: () => 'disabled',
+        updateEnableNotifications: () => {},
         pickImage: id => send({ action: 'pickImage', id }),
         canvasUpload: (id, url, headers, fields, base64, mime, name) =>
           send({ action: 'canvasUpload', id, url, headers, fields, base64, mime, name }),

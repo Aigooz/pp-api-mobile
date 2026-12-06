@@ -3,11 +3,14 @@
   "private": true,
   "scripts": {
     "preview": "node preview.mjs",
-    "test": "node tests/versioning.mjs && node tests/ui-smoke.mjs && node tests/rankings.mjs && node tests/image-generation.mjs && node tests/chat-flows.mjs && node tests/chat-tests-concurrency.mjs && node tests/chat-one-click.mjs && node tests/chat-workspace.mjs && node tests/accounts.mjs && node tests/auth-recovery.mjs && node tests/auth-ui.mjs && node tests/auth-agreement.mjs && node tests/updates.mjs && node tests/payment-usage.mjs && node tests/usage-search.mjs && node tests/daycard-balance.mjs && node tests/navigation-cache.mjs && node tests/selectors-keys-status.mjs && node tests/redeem-chat-rich.mjs && node tests/themes-scroll.mjs && node tests/live-refresh.mjs && node tests/ios-layout.mjs",
+    "test": "node tests/versioning.mjs && node tests/ui-smoke.mjs && node tests/rankings.mjs && node tests/image-generation.mjs && node tests/chat-flows.mjs && node tests/chat-billing-safety.mjs && node tests/chat-store-safety.mjs && node tests/chat-tests-concurrency.mjs && node tests/chat-one-click.mjs && node tests/chat-workspace.mjs && node tests/accounts.mjs && node tests/auth-recovery.mjs && node tests/auth-ui.mjs && node tests/auth-agreement.mjs && node tests/updates.mjs && node tests/payment-usage.mjs && node tests/usage-search.mjs && node tests/daycard-balance.mjs && node tests/navigation-cache.mjs && node tests/selectors-keys-status.mjs && node tests/redeem-chat-rich.mjs && node tests/themes-scroll.mjs && node tests/live-refresh.mjs && node tests/ios-layout.mjs",
     "test:version": "node tests/versioning.mjs",
+    "test:release": "node tests/verify-release.mjs",
+    "test:release:local": "node tests/verify-release.mjs --local",
     "test:ios-layout": "node tests/ios-layout.mjs",
     "test:live": "node tests/live-readonly.mjs",
     "version:check": "node scripts/version.mjs check",
+    "version:check-release": "node scripts/version.mjs check-release",
     "version:bump": "node scripts/version.mjs bump",
     "version:tag": "node scripts/version.mjs tag",
     "version:check-tag": "node scripts/version.mjs check-tag"

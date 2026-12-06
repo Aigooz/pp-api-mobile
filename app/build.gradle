@@ -1,4 +1,6 @@
 import groovy.json.JsonSlurper
+import java.security.KeyStore
+import java.security.MessageDigest
 
 plugins {
     id 'com.android.application'
@@ -14,6 +16,35 @@ if (appVersionCode < 1 || appVersionCode > 2100000000) {
     throw new GradleException("version.json versionCode must be between 1 and 2100000000: ${appVersionCode}")
 }
 
+def releaseStoreFile = System.getenv('PP_RELEASE_STORE_FILE')
+def releaseStorePassword = System.getenv('PP_RELEASE_STORE_PASSWORD')
+def releaseKeyAlias = System.getenv('PP_RELEASE_KEY_ALIAS')
+def releaseKeyPassword = System.getenv('PP_RELEASE_KEY_PASSWORD')
+def releaseCertificateSha256 = System.getenv('PP_RELEASE_CERT_SHA256')
+def releaseTag = System.getenv('PP_RELEASE_TAG')
+// Compatibility bridge for the already published pre-1.41.10 APK identity.
+// Do not add another debug certificate here; a different identity requires a
+// deliberate migration release and an explicit user-facing uninstall notice.
+def legacyReleaseCertificateSha256 = 'd9186624cfa4575aa965b67164fd473737acb6d633a249740532901b4876fdfd'
+def releaseSigningValues = [
+    releaseStoreFile,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+    releaseCertificateSha256
+]
+def releaseSigningConfigured = releaseSigningValues.every { it != null && !it.trim().isEmpty() }
+def releaseTagConfigured = releaseTag != null && !releaseTag.trim().isEmpty()
+def releaseTaskRequested = gradle.startParameter.taskNames.any { it.toString().toLowerCase().contains('release') }
+def releaseSigningError =
+    'Release builds require a release signing identity. Set PP_RELEASE_STORE_FILE, ' +
+    'PP_RELEASE_STORE_PASSWORD, PP_RELEASE_KEY_ALIAS, PP_RELEASE_KEY_PASSWORD and ' +
+    'PP_RELEASE_CERT_SHA256. ' +
+    'Debug signing is not a permitted release identity.'
+def releaseTagError =
+    'Release builds require PP_RELEASE_TAG with the existing annotated vX.Y.Z tag checked out at HEAD. ' +
+    'Release signatures must never be applied to an untagged or mismatched worktree.'
+
 android {
     namespace 'com.ppapi.mobile'
     compileSdk 35
@@ -26,13 +57,35 @@ android {
         versionName appVersionName
     }
 
+    signingConfigs {
+        if (releaseSigningConfigured) {
+            release {
+                storeFile file(releaseStoreFile)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // Keep compatibility with the APKs already installed from this workspace.
-            signingConfig signingConfigs.debug
+            if (releaseSigningConfigured) {
+                signingConfig signingConfigs.release
+            }
             minifyEnabled false
         }
     }
+}
+
+if (releaseTaskRequested && !releaseSigningConfigured) {
+    throw new GradleException(releaseSigningError)
+}
+if (releaseTaskRequested && !releaseTagConfigured) {
+    throw new GradleException(releaseTagError)
+}
+if (releaseTaskRequested && releaseSigningConfigured && !file(releaseStoreFile).isFile()) {
+    throw new GradleException("Release keystore file not found: ${releaseStoreFile}")
 }
 
 tasks.register('verifyReleaseVersion', Exec) {
@@ -40,6 +93,58 @@ tasks.register('verifyReleaseVersion', Exec) {
     commandLine 'node', rootProject.file('scripts/version.mjs').absolutePath, 'check'
 }
 
+tasks.register('verifyReleaseSigning') {
+    doLast {
+        if (!releaseSigningConfigured) {
+            throw new GradleException(releaseSigningError)
+        }
+        if (!file(releaseStoreFile).isFile()) {
+            throw new GradleException("Release keystore file not found: ${releaseStoreFile}")
+        }
+        def expectedDigest = releaseCertificateSha256
+            .trim()
+            .toLowerCase()
+            .replace('sha256:', '')
+            .replaceAll(/[\s:]/, '')
+        if (!(expectedDigest ==~ /^[0-9a-f]{64}$/)) {
+            throw new GradleException('PP_RELEASE_CERT_SHA256 must contain exactly 64 hexadecimal characters')
+        }
+        def keyStore = KeyStore.getInstance(file(releaseStoreFile), releaseStorePassword.toCharArray())
+        file(releaseStoreFile).withInputStream { input ->
+            keyStore.load(input, releaseStorePassword.toCharArray())
+        }
+        def certificate = keyStore.getCertificate(releaseKeyAlias)
+        if (certificate == null) {
+            throw new GradleException("Release keystore does not contain key alias ${releaseKeyAlias}")
+        }
+        def actualDigest = MessageDigest.getInstance('SHA-256')
+            .digest(certificate.encoded)
+            .collect { String.format('%02x', it) }
+            .join()
+        def subject = certificate.subjectX500Principal.name.toLowerCase()
+        if (subject.contains('cn=android debug') && actualDigest != legacyReleaseCertificateSha256) {
+            throw new GradleException(
+                'Only the pinned legacy Android certificate may use the compatibility signing path'
+            )
+        }
+        if (actualDigest != expectedDigest) {
+            throw new GradleException(
+                'PP_RELEASE_CERT_SHA256 does not match the certificate selected from the release keystore'
+            )
+        }
+    }
+}
+
+tasks.register('verifyReleaseTag', Exec) {
+    workingDir rootProject.projectDir
+    commandLine 'node', rootProject.file('scripts/version.mjs').absolutePath, 'check-release', releaseTag ?: ''
+}
+
 tasks.named('preBuild').configure {
     dependsOn 'verifyReleaseVersion'
+}
+
+tasks.matching { it.name == 'preReleaseBuild' }.configureEach {
+    dependsOn 'verifyReleaseTag'
+    dependsOn 'verifyReleaseSigning'
 }

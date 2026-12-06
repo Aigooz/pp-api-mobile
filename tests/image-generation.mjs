@@ -45,6 +45,7 @@ const requests = [];
 let history = [];
 let taskSequence = 0;
 let completeOnPoll = false;
+let failCreate = false;
 const deletedTaskIds = [];
 let userConfigRequests = 0;
 let userConfigVariant = 'local';
@@ -161,6 +162,7 @@ await page.route('**/__proxy/**', async route => {
       return route.fulfill(envelope(history));
     }
     if (request.method() === 'POST') {
+      if (failCreate) return route.fulfill(raw({ code: 502, message: 'forced create failure' }));
       assert.equal(request.headers().authorization, 'Bearer fake-canvas-jwt');
       const contentType = request.headers()['content-type'] || '';
       const body = request.postDataBuffer();
@@ -245,10 +247,13 @@ try {
   assert.deepEqual(await page.evaluate(() => Api.canvasChannelHeaders('', 'local')), {});
   assert.equal(await page.locator('body').getByText('must-never-render', { exact: true }).count(), 0,
     'account channel credentials must never be rendered');
-  assert.equal(await page.locator('.image-generate').evaluate(node => {
+  await page.waitForFunction(() => {
+    const node = document.querySelector('.image-generate');
+    if (!node) return false;
     const style = getComputedStyle(node);
-    return style.width === '100%' || Math.abs(node.getBoundingClientRect().width - node.parentElement.clientWidth) < 1;
-  }), true, 'generate action is full width');
+    return style.width === '100%' ||
+      Math.abs(node.getBoundingClientRect().width - node.parentElement.clientWidth) < 1;
+  }, null, { timeout: 5000 });
   if (process.env.PP_TEST_SCREENSHOTS) {
     const { mkdir } = await import('node:fs/promises');
     await mkdir(process.env.PP_TEST_SCREENSHOTS, { recursive: true });
@@ -291,6 +296,22 @@ try {
   assert.equal(deletedTaskIds.length, 1, 'opening a result and deleting it uses the Canvas task API');
   assert.match(deletedTaskIds[0], /^server-\d+$/);
   await page.evaluate(() => U.closeOverlay());
+
+  await page.locator('.image-setting[aria-label="生成数量"]').click();
+  await page.locator('.image-count-choice[aria-label="生成 1 张"]').click();
+  failCreate = true;
+  const deletesBeforeFailure = deletedTaskIds.length;
+  await page.locator('.image-prompt').fill('提交失败后仍可删除');
+  await page.getByRole('button', { name: '开始生成' }).click();
+  const failedCard = page.locator('.image-card')
+    .filter({ has: page.locator('.image-broken') })
+    .filter({ hasText: '提交失败后仍可删除' });
+  await failedCard.waitFor();
+  await failedCard.getByRole('button', { name: '删除失败任务' }).click();
+  await failedCard.waitFor({ state: 'detached' });
+  assert.equal(deletedTaskIds.length, deletesBeforeFailure, 'local-only failures must not call the remote delete API');
+  assert.equal(await page.getByText('提交失败后仍可删除', { exact: true }).count(), 0);
+  failCreate = false;
 
   await page.locator('.image-attach[aria-label="添加参考图"]').click();
   await page.locator('input[type=file]').setInputFiles({

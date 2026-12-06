@@ -346,8 +346,10 @@ try {
   await page.getByRole('tab', { name: '商品', exact: true }).click();
   await page.getByRole('button', { name: '确认订单' }).click();
   await page.getByRole('button', { name: '创建订单' }).click();
-  await page.getByRole('button', { name: '已检查订单，继续下单' }).waitFor();
+  const createFailureDeadline = Date.now() + 10000;
+  while (createCalls.length < 3 && Date.now() < createFailureDeadline) await page.waitForTimeout(50);
   assert.equal(createCalls.length, 3);
+  await page.getByRole('button', { name: '已检查订单，继续下单' }).waitFor();
   await page.getByRole('button', { name: '已检查订单，继续下单' }).click();
   await page.getByRole('button', { name: '已检查', exact: true }).click();
   await page.getByRole('tab', { name: '商品', exact: true }).click();

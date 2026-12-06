@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
-  "version": "1.41.9",
-  "versionCode": 59,
+  "version": "1.41.10",
+  "versionCode": 60,
   "history": [
     {
       "version": "1.41.4",
@@ -44,6 +44,13 @@
       "kind": "patch",
       "releasedAt": "2026-12-04T11:35:22.746Z",
       "reason": "用量明细保留 IP 地址并移除最近调用 IP 展示"
+    },
+    {
+      "version": "1.41.10",
+      "versionCode": 60,
+      "kind": "patch",
+      "releasedAt": "2026-12-06T16:26:32.852Z",
+      "reason": "全面修复安全稳定性并优化平台数据性能"
     }
   ]
 }

@@ -233,10 +233,12 @@
       var selectedId = selectedPlan && String(selectedPlan.id);
       var previousSignature = planSignature();
       info.plans = nextPlans;
-      var selectedNow = selectedId && nextPlans.filter(function (plan) { return String(plan.id) === selectedId; })[0];
-      if (selectedPlan && selectedNow && !formDirty) {
+      var selectedNow = selectedId && nextPlans.filter(function (plan) {
+        return String(plan.id) === selectedId && (!plan.currency || plan.currency === 'CNY');
+      })[0];
+      if (selectedPlan && selectedNow) {
         selectedPlan = selectedNow;
-      } else if (selectedPlan && !selectedNow && formDirty) {
+      } else if (selectedPlan && !selectedNow) {
         selectedPlan = null;
         method = methods()[0] || '';
         formDirty = false;
@@ -248,7 +250,9 @@
       }
     }
     function paymentFee(value) {
-      var rate = Number(info.recharge_fee_rate || config.recharge_fee_rate || 0);
+      var source = Object.prototype.hasOwnProperty.call(info, 'recharge_fee_rate')
+        ? info.recharge_fee_rate : config.recharge_fee_rate;
+      var rate = Number(source == null || source === '' ? 0 : source);
       return isFinite(rate) && rate > 0 ? Math.ceil(value * rate - 0.0000001) / 100 : 0;
     }
     function updateTotal() {
@@ -286,7 +290,7 @@
       }
       formHost.innerHTML = '';
       var canBalance = !info.balance_disabled && !config.balance_disabled;
-      var list = plans();
+      var list = plans().filter(function (plan) { return !plan.currency || plan.currency === 'CNY'; });
       if (!canBalance && !list.length) { formHost.appendChild(h('div', { class: 'notice warn section' }, '当前没有可购买的商品')); return; }
       if (!selectedPlan && !canBalance && list.length) selectedPlan = list[0];
       if (method === 'daycard_balance' && cardState() !== 'loading' && !isDaycardPlan()) method = methods()[0] || '';
@@ -721,9 +725,12 @@
       });
     }
     var paymentTimer = null, paymentPending = false;
+    function paymentPageActive() {
+      return page.isConnected && App.isPageActive(page);
+    }
     function refreshVisible() {
       clearTimeout(paymentTimer);
-      if (!page.isConnected || !current() || document.hidden || paymentPending) {
+      if (!paymentPageActive() || !current() || document.hidden || paymentPending) {
         schedulePaymentRefresh();
         return;
       }
@@ -731,7 +738,7 @@
       var tasks = [loadOrders(true, true), loadSubscriptions(true)];
       if (info && config) {
         tasks.push(Api.paymentInfo().then(function (latest) {
-          if (!current() || !page.isConnected) return;
+          if (!current() || !paymentPageActive()) return;
           if (!latest || typeof latest !== 'object') throw new Error('充值配置返回不完整');
           info = Object.assign({}, info, latest);
           mergeLivePlans(latest.plans);
@@ -745,15 +752,15 @@
     }
     function schedulePaymentRefresh() {
       clearTimeout(paymentTimer);
-      if (page.isConnected && current() && !document.hidden) paymentTimer = setTimeout(refreshVisible, 5000);
+      if (paymentPageActive() && current() && !document.hidden) paymentTimer = setTimeout(refreshVisible, 5000);
     }
     function onVisible() {
-      if (!page.isConnected || !current()) { document.removeEventListener('visibilitychange', onVisible); return; }
-      if (document.hidden) return;
+      if (!paymentPageActive() || !current()) return;
+      if (document.hidden) { clearTimeout(paymentTimer); return; }
       if (activeOrder) refreshOrder(activeOrder);
       if (info && config) {
         Api.paymentInfo().then(function (latest) {
-          if (!current() || !page.isConnected || !latest) return;
+          if (!current() || !paymentPageActive() || !latest) return;
           info = Object.assign({}, info, latest);
           mergeLivePlans(latest.plans);
           paintForm();

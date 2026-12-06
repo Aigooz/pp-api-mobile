@@ -92,7 +92,7 @@ async function run(engine, name) {
 
     const search = page.getByRole('searchbox', { name: '搜索调用记录' });
     await search.fill('request-504');
-    await page.getByRole('button', { name: '搜索' }).click();
+    await search.press('Enter');
     await page.getByText('deep-search-model', { exact: true }).waitFor().catch(async error => {
       const state = await page.evaluate(() => ({
         note: document.querySelector('.usage-log-note')?.textContent,
@@ -105,12 +105,12 @@ async function run(engine, name) {
     assert.ok(usageQueries.some(query => query.get('page_size') === '500' && query.get('page') === '2'), 'search must scan beyond the first server page');
 
     await search.fill('key-503');
-    await page.getByRole('button', { name: '搜索' }).click();
+    await search.press('Enter');
     await page.getByRole('button', { name: '查看 model-503 调用详情' }).waitFor();
     assert.equal(await page.locator('.usage-log-state.unknown').count(), 1, 'missing status must remain unknown');
 
     await search.fill('key-504');
-    await page.getByRole('button', { name: '搜索' }).click();
+    await search.press('Enter');
     await page.getByText('deep-search-model', { exact: true }).waitFor().catch(async error => {
       const state = await page.evaluate(() => ({
         note: document.querySelector('.usage-log-note')?.textContent,
@@ -120,11 +120,11 @@ async function run(engine, name) {
       throw new Error(`Repeated search did not render: ${JSON.stringify(state)}\nqueries=${usageQueries.map(query => query.toString()).join(' | ')}\n${errors.join('\n')}`, { cause: error });
     });
     await search.fill('deep-search-model');
-    await page.getByRole('button', { name: '搜索' }).click();
+    await search.press('Enter');
     await page.getByText('deep-search-model', { exact: true }).waitFor();
 
     await search.fill('');
-    await page.getByRole('button', { name: '搜索' }).click();
+    await search.press('Enter');
     const errorQueriesBeforeDisabled = errorQueries.length;
     await page.evaluate(() => { S.settings.allow_user_view_error_requests = false; });
     await page.locator('.usage-status-seg').getByRole('button', { name: '异常' }).click();

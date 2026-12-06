@@ -165,7 +165,7 @@ try {
   assert.equal(await page.getByRole('option').count(), 1);
   for (const width of [320, 390, 768]) {
     await page.setViewportSize({ width, height: 844 });
-    assert.ok(await page.getByRole('dialog').evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.ok(await page.getByRole('dialog', { name: '选择分组' }).evaluate(el => el.scrollWidth <= el.clientWidth));
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
     if (process.env.PP_TEST_SCREENSHOTS) {
       for (const theme of ['light', 'dark']) {
@@ -175,7 +175,7 @@ try {
     }
   }
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('dialog').getByRole('button', { name: '取消' }).click();
+  await page.getByRole('dialog', { name: '选择分组' }).getByRole('button', { name: '取消' }).click();
   assert.match(await page.getByRole('button', { name: '选择分组' }).innerText(), /第一分组/);
   await page.getByRole('button', { name: '选择分组' }).click();
   await page.getByRole('option', { name: 'Codex 测试分组' }).click();

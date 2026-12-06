@@ -9,7 +9,11 @@
   var android = info.platform === 'android' && hasNativeUpdater;
   var iosNative = info.platform === 'ios' && hasNativeUpdater;
   var state = { status: 'idle', release: null, message: '', manual: false,
-    downloaded: 0, total: 0, speed: 0, attempt: 1 };
+    downloaded: 0, total: 0, speed: 0, attempt: 1, checkId: 0 };
+  var checkSequence = 0;
+  var activeCheck = 0;
+  var checkTimer = 0;
+  var rejectMissingCheckId = false;
 
   function formatBytes(n) {
     n = Number(n) || 0;
@@ -20,23 +24,87 @@
   }
 
   function changed() { global.dispatchEvent(new CustomEvent('pp:updates-changed')); }
+  function clearCheckTimer() {
+    if (checkTimer) clearTimeout(checkTimer);
+    checkTimer = 0;
+  }
+  function checkTimeoutMs() {
+    var custom = Number(global.__PP_UPDATE_CHECK_TIMEOUT_MS);
+    // Android allows up to 15s connect plus 20s read; iOS uses a 30s request.
+    // Keep the UI watchdog beyond both so a retry cannot start while the native
+    // request is still active.
+    return custom > 0 ? custom : 40000;
+  }
+  function checkEventId(data) {
+    var id = data && (data.check_id !== undefined ? data.check_id : data.checkId);
+    return id === undefined || id === null || id === '' ? '' : String(id);
+  }
   function check(manual) {
     if (!(android || iosNative) || state.status === 'checking') return;
+    var ticket = ++checkSequence;
+    activeCheck = ticket;
+    state.checkId = ticket;
     state.manual = !!manual;
     state.status = 'checking';
     state.message = '';
+    clearCheckTimer();
+    checkTimer = setTimeout(function () {
+      if (activeCheck !== ticket || state.status !== 'checking') return;
+      activeCheck = 0;
+      state.checkId = 0;
+      state.status = 'error';
+      state.message = '检查更新超时，请重试';
+      checkTimer = 0;
+      rejectMissingCheckId = true;
+      changed();
+    }, checkTimeoutMs());
     changed();
-    try { global.Native.updateCheck(!!manual); }
-    catch (e) { state.status = 'error'; state.message = '无法检查更新'; changed(); }
+    try {
+      global.Native.updateCheck(!!manual, ticket);
+    } catch (e) {
+      try {
+        global.Native.updateCheck(!!manual);
+      } catch (fallbackError) {
+        if (activeCheck !== ticket) return;
+        activeCheck = 0;
+        state.checkId = 0;
+        clearCheckTimer();
+        state.status = 'error';
+        state.message = '无法检查更新';
+        changed();
+      }
+    }
+    return ticket;
   }
 
   global.__nativeUpdate = function (status, raw) {
     var data = {};
     try { data = JSON.parse(raw || '{}'); } catch (e) {}
-    if (status === 'checking') state.status = 'checking';
+    var eventCheckId = checkEventId(data);
+    var checkTerminal = ['checking', 'available', 'current', 'error'].indexOf(status) >= 0;
+    if (checkTerminal && eventCheckId && (!activeCheck || eventCheckId !== String(activeCheck))) return;
+    if (checkTerminal && !eventCheckId && rejectMissingCheckId && activeCheck) return;
+    if (status === 'checking') {
+      if (state.status !== 'checking' || !activeCheck) return;
+      state.status = 'checking';
+    }
     else if (status === 'available' || status === 'downloading' || status === 'ready') {
       if (status === 'available' && ['downloading', 'ready'].indexOf(state.status) >= 0 &&
           state.release && state.release.version === data.version) return;
+      if (status === 'available' && state.status !== 'checking') return;
+      if (status === 'downloading') {
+        if (!state.release || (data.version && data.version !== state.release.version) ||
+            ['available', 'downloading', 'ready'].indexOf(state.status) < 0) return;
+      }
+      if (status === 'ready') {
+        if (!state.release || (data.version && data.version !== state.release.version) ||
+            ['downloading', 'ready'].indexOf(state.status) < 0) return;
+      }
+      if (status !== 'downloading' && status !== 'ready') {
+        activeCheck = 0;
+        state.checkId = 0;
+        clearCheckTimer();
+      }
       state.status = status;
       if (data.version) {
         // Progress snapshots only carry the version; keep notes and size from
@@ -62,14 +130,21 @@
         U.toast('发现新版本 ' + data.version + '，请到“我的 · 软件更新”查看', 'ok');
       }
     } else if (status === 'current') {
-      if (['downloading', 'ready'].indexOf(state.status) >= 0) return;
+      if (state.status !== 'checking' && state.status !== 'current') return;
+      activeCheck = 0;
+      state.checkId = 0;
+      clearCheckTimer();
       state.status = 'current';
       state.release = null;
       state.message = '';
     } else if (status === 'error') {
+      if (['checking', 'available', 'downloading', 'ready'].indexOf(state.status) < 0) return;
+      activeCheck = 0;
+      state.checkId = 0;
+      clearCheckTimer();
       state.status = 'error';
       state.message = data.message || '更新失败，请稍后重试';
-    }
+    } else return;
     changed();
   };
 

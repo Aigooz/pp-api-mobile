@@ -20,6 +20,12 @@ The iOS app wraps the shared mobile interface from `app/src/main/assets/www` in 
 3. For a connected iPhone or iPad, select the device and choose a development team under Signing & Capabilities. Change `com.ppapi.mobile` if that bundle identifier is already registered to another team, then build and run.
 4. To distribute an installable IPA, create an Archive and export it with the appropriate Apple distribution signing method. TestFlight and App Store distribution require the corresponding Apple Developer account setup.
 
+## GitHub Release assets
+
+For in-app iOS updates, each GitHub Release must upload exactly one asset named `Pp-API-iOS-unsigned.ipa` in the `uploaded` state. The release tag must be strict SemVer `vMAJOR.MINOR.PATCH`, and the asset must include a positive size and a GitHub SHA-256 digest in the form `sha256:<64 lowercase hexadecimal characters>`.
+
+The client requires the release download URL to exactly match `https://github.com/Aigooz/pp-api-mobile/releases/download/<tag>/Pp-API-iOS-unsigned.ipa` and only follows allowlisted GitHub release redirects. It verifies the exact byte size and SHA-256 after download and again before exporting the file. A missing asset, missing digest, size mismatch, or hash mismatch rejects the update.
+
 The Xcode target reads `APP_VERSION` and `APP_BUILD_NUMBER` from `ios/Version.xcconfig`. That file is synchronized from the root `version.json` by `scripts/version.mjs`; do not edit Xcode version fields manually.
 
 The deployment target is iOS 15. The GitHub Actions workflow builds an unsigned device IPA and checks the simulator build. A signed archive requires the appropriate Apple signing credentials.

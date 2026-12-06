@@ -342,6 +342,7 @@
 
   // ---------- overlays ----------
   var overlayStack = [];
+  var overlaySequence = 0;
   function removeOverlay(close) {
     var index = overlayStack.indexOf(close);
     if (index >= 0) overlayStack.splice(index, 1);
@@ -384,6 +385,17 @@
     document.body.appendChild(box);
     box.focus();
     return { close: close, box: box };
+  }
+
+  function focusables(host) {
+    var nodes = host.querySelectorAll(
+      'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), ' +
+      'select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    );
+    return Array.prototype.filter.call(nodes, function (node) {
+      return !node.hidden && node.getAttribute('aria-hidden') !== 'true' &&
+        (node.offsetWidth || node.offsetHeight || node.getClientRects().length);
+    });
   }
 
   function dateTimeField(opts) {
@@ -479,9 +491,11 @@
   function sheet(opts) {
     var previous = document.activeElement;
     var closed = false, scrim = null, box = null;
+    var titleId = 'pp-sheet-title-' + (++overlaySequence);
     function close() {
       if (closed) return;
       closed = true;
+      document.removeEventListener('keydown', keydown);
       if (scrim && scrim.parentNode) scrim.remove();
       if (box && box.parentNode) box.remove();
       removeOverlay(close);
@@ -490,10 +504,40 @@
         try { previous.focus({ preventScroll: true }); } catch (e) { try { previous.focus(); } catch (e2) {} }
       }
     }
-    scrim = el('div', { class: 'scrim', onclick: close });
-    box = el('div', { class: 'sheet' }, [
+    function keydown(event) {
+      if (overlayItem() !== close) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        close();
+        return;
+      }
+      if (event.key !== 'Tab') return;
+      var candidates = focusables(box);
+      if (!candidates.length) {
+        event.preventDefault();
+        box.focus();
+        return;
+      }
+      var first = candidates[0];
+      var last = candidates[candidates.length - 1];
+      var active = document.activeElement;
+      if (event.shiftKey) {
+        if (active === first || active === box || !box.contains(active)) {
+          event.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || active === box || !box.contains(active)) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+    var boxAttrs = { class: 'sheet', role: 'dialog', 'aria-modal': 'true', tabindex: '-1' };
+    if (opts.title) boxAttrs['aria-labelledby'] = titleId;
+    else boxAttrs['aria-label'] = opts.ariaLabel || '对话框';
+    scrim = el('div', { class: 'scrim', 'aria-hidden': 'true', onclick: close });
+    box = el('div', boxAttrs, [
       el('div', { class: 'sheet-handle' }),
-      opts.title ? el('h3', { text: opts.title }) : null,
+      opts.title ? el('h3', { id: titleId, text: opts.title }) : null,
       opts.body
     ]);
     var actions = el('div', { class: 'sheet-actions' });
@@ -517,6 +561,11 @@
     document.body.appendChild(scrim);
     document.body.appendChild(box);
     overlayStack.push(close);
+    document.addEventListener('keydown', keydown);
+    var initial = box.querySelector('[autofocus]');
+    if (!initial) initial = focusables(box)[0];
+    if (initial) initial.focus();
+    else box.focus();
     return { close: close, box: box };
   }
   function confirm(title, message, okLabel, danger) {

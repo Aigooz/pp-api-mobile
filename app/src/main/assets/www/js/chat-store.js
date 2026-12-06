@@ -8,6 +8,9 @@
   var LEGACY_OWNER = 'chat_legacy_owner';
   var MAX_SESSIONS = 30;
   var MAX_IMPORT_SESSIONS = 30;
+  var RECOVERY_STORE = STORE + '_recovery';
+  var COMPACT_SESSIONS = 6;
+  var COMPACT_NODES = 12;
 
   function now() { return Date.now(); }
   function uid(prefix) {
@@ -98,7 +101,9 @@
       usage: raw.usage && typeof raw.usage === 'object' ? clone(raw.usage) : null,
       createdAt: Number(raw.createdAt) || now(),
       finishedAt: Number(raw.finishedAt) || 0,
-      runId: String(raw.runId || '')
+      runId: String(raw.runId || ''),
+      pendingSince: Number(raw.pendingSince) || (raw.pending ? (Number(raw.createdAt) || now()) : 0),
+      recovery: String(raw.recovery || '')
     };
     if (!message.content && !message.image && !message.error && !message.pending && !message.reasoning) {
       message.content = '';
@@ -170,6 +175,27 @@
     };
   }
 
+  function recoverPending(session) {
+    var changed = false;
+    ((session && session.nodes) || []).forEach(function (node) {
+      (node.messages || []).forEach(function (message) {
+        if (!message || message.role !== 'assistant' || !message.pending) return;
+        var hasPartial = message.content || message.reasoning || message.image;
+        if (!message.pendingSince) message.pendingSince = message.createdAt || now();
+        message.pending = false;
+        message.stopped = true;
+        message.finishedAt = now();
+        message.runId = '';
+        message.recovery = 'manual-only';
+        message.error = hasPartial ?
+          '响应已中断，已保留部分内容；未自动续传，可检查计费状态后手动重试' :
+          '生成已中断；未自动续传，可检查计费状态后手动重试';
+        changed = true;
+      });
+    });
+    return changed;
+  }
+
   function makeSession(model, keyId) {
     return normalizeSession({ model: model, keyId: keyId }, model, keyId);
   }
@@ -217,73 +243,206 @@
     };
   }
 
+  function sortedSessions(sessions) {
+    return (sessions || []).slice().sort(function (a, b) {
+      return (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt;
+    });
+  }
+
+  function capSessions(sessions, activeId) {
+    var ordered = sortedSessions(sessions);
+    if (!ordered.length) return { sessions: [], activeId: '', report: null };
+    var active = ordered.filter(function (session) { return session.id === activeId; })[0];
+    if (!active) active = ordered[0];
+    activeId = active.id;
+
+    if (ordered.length <= MAX_SESSIONS) {
+      return { sessions: ordered, activeId: activeId, report: null };
+    }
+
+    var selected = [active];
+    var seen = Object.create(null);
+    seen[String(active.id)] = true;
+    ordered.forEach(function (session) {
+      if (selected.length >= MAX_SESSIONS || seen[String(session.id)]) return;
+      seen[String(session.id)] = true;
+      selected.push(session);
+    });
+    var kept = Object.create(null);
+    selected.forEach(function (session) { kept[String(session.id)] = true; });
+    var evicted = ordered.filter(function (session) { return !kept[String(session.id)]; });
+    return {
+      sessions: selected,
+      activeId: activeId,
+      report: {
+        limit: MAX_SESSIONS,
+        before: ordered.length,
+        after: selected.length,
+        activeId: activeId,
+        evictedPinned: evicted.filter(function (session) { return session.pinned; }).length,
+        evicted: evicted.map(function (session) {
+          return {
+            id: session.id,
+            title: session.title,
+            pinned: !!session.pinned,
+            updatedAt: session.updatedAt
+          };
+        })
+      }
+    };
+  }
+
+  function emitEvent(name, detail) {
+    global.setTimeout(function () {
+      try {
+        global.dispatchEvent(new CustomEvent(name, { detail: detail }));
+      } catch (e) {}
+    }, 0);
+  }
+
+  function storageKey(name, accountId) {
+    return 'pp_api_' + name + ':' + encodeURIComponent(accountId);
+  }
+
+  function isValidState(state) {
+    return !!state && Array.isArray(state.sessions);
+  }
+
+  function latestUpdatedAt(state) {
+    return (state && state.sessions || []).reduce(function (latest, session) {
+      return Math.max(latest, Number(session && session.updatedAt) || 0);
+    }, 0);
+  }
+
+  function recoveryIsNewer(state, recovery) {
+    if (!isValidState(recovery)) return false;
+    return Number(recovery.recoveryAt) > latestUpdatedAt(state);
+  }
+
+  function compactState(state) {
+    var capped = capSessions(state.sessions, state.activeId);
+    return serializeState({
+      activeId: capped.activeId,
+      sessions: capped.sessions.slice(0, COMPACT_SESSIONS).map(function (session) {
+        var copy = serializeState({ sessions: [session] }).sessions[0];
+        copy.nodes = copy.nodes.slice(-COMPACT_NODES);
+        return copy;
+      })
+    });
+  }
+
   function load(accountId) {
     var key = STORE + ':' + encodeURIComponent(accountId);
+    var recoveryKey = RECOVERY_STORE + ':' + encodeURIComponent(accountId);
     var state = U.store.get(key, null);
+    var recovery = U.store.get(recoveryKey, null);
     var changed = false;
+    var recovered = false;
 
-    if (!state || !Array.isArray(state.sessions)) {
-      var legacyOwner = U.store.get(LEGACY_OWNER, '');
-      var canMigrate = !!legacyOwner && legacyOwner === accountId;
-      state = canMigrate ? U.store.get(STORE, null) : null;
-      if (!state || !Array.isArray(state.sessions)) {
-        state = { activeId: '', sessions: [] };
+    if (recoveryIsNewer(state, recovery)) {
+      state = recovery;
+      changed = true;
+      recovered = true;
+    }
+
+    if (!isValidState(state)) {
+      if (isValidState(recovery)) {
+        state = recovery;
         changed = true;
-      }
-      var legacy = canMigrate && !state.sessions.length ? U.store.get(LEGACY_STORE, []) : [];
-      if (Array.isArray(legacy) && legacy.length) {
-        var migrated = makeSession();
-        migrated.nodes = nodesFromLegacy(legacy);
-        migrated.title = titleOf(migrated);
-        state.sessions.push(migrated);
-        state.activeId = migrated.id;
-        changed = true;
+        recovered = true;
+      } else {
+        var legacyOwner = U.store.get(LEGACY_OWNER, '');
+        var canMigrate = !!legacyOwner && legacyOwner === accountId;
+        state = canMigrate ? U.store.get(STORE, null) : null;
+        if (!isValidState(state)) {
+          state = { activeId: '', sessions: [] };
+          changed = true;
+        }
+        var legacy = canMigrate && !state.sessions.length ? U.store.get(LEGACY_STORE, []) : [];
+        if (Array.isArray(legacy) && legacy.length) {
+          var migrated = makeSession();
+          migrated.nodes = nodesFromLegacy(legacy);
+          migrated.title = titleOf(migrated);
+          state.sessions.push(migrated);
+          state.activeId = migrated.id;
+          changed = true;
+        }
       }
     }
 
+    if (Number(state.version || 0) !== 3) changed = true;
+    var seenIds = Object.create(null);
     var sessions = (state.sessions || []).map(function (session) {
       var normalized = normalizeSession(session);
-      if (!Array.isArray(session.nodes) || session.version !== 3) changed = true;
+      var sessionId = String(normalized.id);
+      if (seenIds[sessionId]) {
+        normalized.id = uid('c');
+        sessionId = String(normalized.id);
+        changed = true;
+      }
+      seenIds[sessionId] = true;
+      if (!Array.isArray(session.nodes)) changed = true;
+      if (recoverPending(normalized)) changed = true;
       hydrateSession(normalized);
       return normalized;
     });
-    sessions.sort(function (a, b) {
-      return (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt;
-    });
-    if (sessions.length > MAX_SESSIONS) changed = true;
-    sessions = sessions.slice(0, MAX_SESSIONS);
-    state = { activeId: state.activeId || (sessions[0] || {}).id || '', sessions: sessions };
-    if (changed) save(accountId, state);
+    var capped = capSessions(sessions, state.activeId);
+    if (capped.report || capped.activeId !== (state.activeId || '')) changed = true;
+    state = { activeId: capped.activeId, sessions: capped.sessions };
+    if (changed) save(accountId, state, capped.report);
+    if (recovered) {
+      emitEvent('pp:chat-storage-recovery-loaded', {
+        accountId: accountId,
+        recoveryKey: storageKey(RECOVERY_STORE, accountId)
+      });
+    }
     return state;
   }
 
-  function save(accountId, state) {
+  function clearRecovery(accountId) {
+    U.store.del(RECOVERY_STORE + ':' + encodeURIComponent(accountId));
+  }
+
+  function preserveRecovery(accountId, state, error) {
+    var recoveryKey = storageKey(RECOVERY_STORE, accountId);
+    var recovery = compactState(state);
+    recovery.recoveryAt = now();
+    recovery.compact = true;
+    try {
+      localStorage.removeItem(recoveryKey);
+      localStorage.setItem(recoveryKey, JSON.stringify(recovery));
+      emitEvent('pp:chat-storage-warning', {
+        accountId: accountId, error: error, compact: true, preserved: true, recoveryKey: recoveryKey
+      });
+      return true;
+    } catch (recoveryError) {
+      emitEvent('pp:chat-storage-warning', {
+        accountId: accountId, error: error, compact: false, preserved: false,
+        recoveryError: recoveryError
+      });
+      return false;
+    }
+  }
+
+  function save(accountId, state, knownReport) {
     if (!state || !Array.isArray(state.sessions)) return false;
-    state.sessions.sort(function (a, b) {
-      return (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || b.updatedAt - a.updatedAt;
-    });
-    if (state.sessions.length > MAX_SESSIONS) state.sessions = state.sessions.slice(0, MAX_SESSIONS);
+    var capped = capSessions(state.sessions, state.activeId);
+    state.sessions = capped.sessions;
+    state.activeId = capped.activeId;
+    var capacityReport = knownReport || capped.report;
+    if (capacityReport) {
+      capacityReport.accountId = accountId;
+      emitEvent('pp:chat-sessions-trimmed', capacityReport);
+    }
     var serialized = serializeState(state);
     try {
-      localStorage.setItem('pp_api_' + STORE + ':' + encodeURIComponent(accountId), JSON.stringify(serialized));
+      localStorage.setItem(storageKey(STORE, accountId), JSON.stringify(serialized));
+      clearRecovery(accountId);
       return true;
     } catch (error) {
-      // A full conversation store can exceed WebView quota. Keep a compact
-      // recovery copy rather than silently losing every session.
-      try {
-        var compactState = serializeState({
-          activeId: state.activeId,
-          sessions: state.sessions.slice(0, 6).map(function (session) {
-            var copy = serializeState({ sessions: [session] }).sessions[0];
-            copy.nodes = copy.nodes.slice(-12);
-            return copy;
-          })
-        });
-        localStorage.setItem('pp_api_' + STORE + ':' + encodeURIComponent(accountId), JSON.stringify(compactState));
-        global.dispatchEvent(new CustomEvent('pp:chat-storage-warning', { detail: { error: error, compact: true } }));
-      } catch (e) {
-        global.dispatchEvent(new CustomEvent('pp:chat-storage-warning', { detail: { error: error, compact: false } }));
-      }
+      // Never replace the canonical store with a lossy fallback. The compact
+      // copy is diagnostic/recovery data only and lives under a separate key.
+      preserveRecovery(accountId, state, error);
       return false;
     }
   }
@@ -356,10 +515,16 @@
     return false;
   }
 
-  function removeNode(session, node) {
+  function removeNode(session, node, message) {
     var index = session.nodes.indexOf(node);
     if (index < 0) return;
+    message = message || selected(node);
     session.nodes.splice(index, 1);
+    if (message && message.role === 'user') {
+      var next = session.nodes[index];
+      var nextMessage = next && selected(next);
+      if (nextMessage && nextMessage.role === 'assistant') session.nodes.splice(index, 1);
+    }
     session.updatedAt = now();
   }
 
@@ -374,21 +539,23 @@
     var opts = settings || session.settings || {};
     var visible = flattenMessages(session);
     if (upto !== undefined && upto !== null) visible = visible.slice(0, upto);
-    var mapped = visible.filter(function (message) {
-      return message && message.role && (textOfContent(message.content).length || message.image);
-    }).map(function (message) {
+    var sendable = visible.filter(function (message) {
+      return message && message.role && (String(message.content || '').length || message.image);
+    });
+    var maxMessages = Number(opts.maxContext) > 0 ? Math.floor(Number(opts.maxContext)) : 0;
+    var omitted = 0;
+    if (maxMessages && sendable.length > maxMessages) {
+      var start = sendable.length - maxMessages;
+      // Do not start the model context with an orphaned assistant turn.
+      while (start < sendable.length && sendable[start].role === 'assistant') start++;
+      omitted = start;
+      sendable = sendable.slice(start);
+    }
+    var mapped = sendable.map(function (message) {
       var item = { role: message.role, content: textOfContent(message.content) };
       if (message.image && message.role === 'user') item.content = (item.content ? item.content + '\n' : '') + message.image;
       return item;
     });
-    var maxMessages = Number(opts.maxContext) > 0 ? Math.floor(Number(opts.maxContext)) : 0;
-    var omitted = 0;
-    if (maxMessages && mapped.length > maxMessages) {
-      omitted = mapped.length - maxMessages;
-      mapped = mapped.slice(omitted);
-      // Do not start the model context with an orphaned assistant turn.
-      while (mapped.length && mapped[0].role === 'assistant') mapped.shift();
-    }
     if (Object.prototype.hasOwnProperty.call(opts, 'systemPrompt') && opts.systemPrompt) {
       mapped.unshift({ role: 'system', content: String(opts.systemPrompt) });
     }
@@ -405,8 +572,16 @@
 
   function importState(raw) {
     if (!raw || !Array.isArray(raw.sessions)) throw new Error('JSON 中没有 sessions 数组');
-    var imported = raw.sessions.slice(0, MAX_IMPORT_SESSIONS).map(function (session) {
+    if (raw.sessions.length > MAX_IMPORT_SESSIONS) {
+      throw new Error('一次最多导入 ' + MAX_IMPORT_SESSIONS + ' 个会话，请拆分文件后再导入');
+    }
+    var seenIds = Object.create(null);
+    var imported = raw.sessions.map(function (session) {
       var normalized = normalizeSession(session);
+      var sessionId = String(normalized.id);
+      if (seenIds[sessionId]) throw new Error('导入文件中存在重复的会话 ID，请修正后再导入');
+      seenIds[sessionId] = true;
+      recoverPending(normalized);
       hydrateSession(normalized);
       return normalized;
     });
@@ -415,6 +590,7 @@
 
   function remove(accountId) {
     U.store.del(STORE + ':' + encodeURIComponent(accountId));
+    U.store.del(RECOVERY_STORE + ':' + encodeURIComponent(accountId));
     if (U.store.get(LEGACY_OWNER, '') === accountId) {
       U.store.del(STORE);
       U.store.del(LEGACY_STORE);
@@ -424,6 +600,7 @@
 
   global.PagesChatStore = {
     STORE: STORE,
+    RECOVERY_STORE: RECOVERY_STORE,
     MAX_SESSIONS: MAX_SESSIONS,
     uid: uid,
     clone: clone,
@@ -434,6 +611,7 @@
     flattenMessages: flattenMessages,
     normalizeMessage: normalizeMessage,
     normalizeSettings: normalizeSettings,
+    recoverPending: recoverPending,
     makeSession: makeSession,
     titleOf: titleOf,
     load: load,

@@ -17,6 +17,7 @@ import java.net.URL;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 final class UpdateClient {
     static final String REPOSITORY = UpdateRules.REPOSITORY;
@@ -38,7 +39,7 @@ final class UpdateClient {
     private UpdateClient() {}
 
     static JSONObject fetchLatest() throws Exception {
-        HttpURLConnection connection = (HttpURLConnection) new URL(API_URL).openConnection();
+        final HttpURLConnection connection = (HttpURLConnection) new URL(API_URL).openConnection();
         connection.setRequestMethod("GET");
         connection.setConnectTimeout(15000);
         connection.setReadTimeout(20000);
@@ -46,8 +47,28 @@ final class UpdateClient {
         connection.setRequestProperty("Accept", "application/vnd.github+json");
         connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
         connection.setRequestProperty("User-Agent", "PpAPI-Android-Updater");
+        final Thread worker = Thread.currentThread();
+        final AtomicBoolean finished = new AtomicBoolean(false);
+        Thread watchdog = new Thread(new Runnable() {
+            @Override public void run() {
+                while (!finished.get()) {
+                    if (worker.isInterrupted()) {
+                        try { connection.disconnect(); } catch (Exception ignored) {}
+                        return;
+                    }
+                    try {
+                        Thread.sleep(100L);
+                    } catch (InterruptedException interrupted) {
+                        return;
+                    }
+                }
+            }
+        }, "ppapi-update-check-cancel");
+        watchdog.setDaemon(true);
+        watchdog.start();
         try {
             int status = connection.getResponseCode();
+            if (worker.isInterrupted()) throw new InterruptedException("更新检查已取消");
             if (status == 404) throw new IllegalStateException("未找到 GitHub 更新源");
             if (status != 200) throw new IllegalStateException("GitHub 暂时无法访问 (" + status + ")");
             ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -55,10 +76,12 @@ final class UpdateClient {
                 byte[] buffer = new byte[8192];
                 int count;
                 while ((count = in.read(buffer)) != -1) {
+                    if (worker.isInterrupted()) throw new InterruptedException("更新检查已取消");
                     if (out.size() + count > 512 * 1024) throw new IllegalStateException("版本信息过大");
                     out.write(buffer, 0, count);
                 }
             }
+            if (worker.isInterrupted()) throw new InterruptedException("更新检查已取消");
             JSONObject response = new JSONObject(out.toString("UTF-8"));
             if (response.optBoolean("draft") || response.optBoolean("prerelease")) return null;
             String tag = response.optString("tag_name", "");
@@ -77,10 +100,13 @@ final class UpdateClient {
                 release.put("digest", asset.optString("digest", "").toLowerCase(Locale.US));
                 release.put("size", asset.optLong("size", 0));
                 validateRelease(release);
+                if (worker.isInterrupted()) throw new InterruptedException("更新检查已取消");
                 return release;
             }
             throw new IllegalStateException("没有找到 Android 安装包");
         } finally {
+            finished.set(true);
+            watchdog.interrupt();
             connection.disconnect();
         }
     }

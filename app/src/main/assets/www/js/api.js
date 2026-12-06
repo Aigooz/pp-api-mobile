@@ -39,17 +39,46 @@
   var pending = {};
   var streams = {};
 
-  function nativeHttp(method, url, headers, body, timeoutMs) {
-    return new Promise(function (resolve, reject) {
-      var id = 'r' + (++seq);
-      var timer = setTimeout(function () {
-        if (pending[id]) {
-          delete pending[id];
-          try { global.Native.abort(id); } catch (e) {}
-          reject(mkErr(0, 'TIMEOUT', '请求超时，请检查网络'));
-        }
+  function nativeHttp(method, url, headers, body, timeoutMs, signal) {
+    var id = 'r' + (++seq);
+    var timer = 0;
+    var rejectPromise = null;
+    var abortListener = null;
+    var settled = false;
+    var started = false;
+
+    function cleanupAbortListener() {
+      if (!signal || !abortListener || typeof signal.removeEventListener !== 'function') return;
+      signal.removeEventListener('abort', abortListener);
+      abortListener = null;
+    }
+
+    function abortRequest() {
+      if (settled) return;
+      settled = true;
+      cleanupAbortListener();
+      clearTimeout(timer);
+      delete pending[id];
+      if (started) {
+        try { global.Native.abort(id); } catch (e) {}
+      }
+      if (rejectPromise) rejectPromise(mkErr(0, 'ABORTED', '请求已取消'));
+    }
+
+    var promise = new Promise(function (resolve, reject) {
+      rejectPromise = reject;
+      timer = setTimeout(function () {
+        if (settled) return;
+        settled = true;
+        cleanupAbortListener();
+        delete pending[id];
+        try { global.Native.abort(id); } catch (e) {}
+        reject(mkErr(0, 'TIMEOUT', '请求超时，请检查网络'));
       }, timeoutMs || 45000);
       pending[id] = function (status, text, hdrs) {
+        if (settled) return;
+        settled = true;
+        cleanupAbortListener();
         clearTimeout(timer);
         delete pending[id];
         if (status === 0) {
@@ -60,14 +89,29 @@
         }
         resolve({ status: status, text: text, headers: hdrs });
       };
+      if (signal && signal.aborted) {
+        abortRequest();
+        return;
+      }
+      if (signal && typeof signal.addEventListener === 'function') {
+        abortListener = abortRequest;
+        signal.addEventListener('abort', abortListener, { once: true });
+      }
       try {
+        started = true;
         global.Native.http(id, method, url, JSON.stringify(headers || {}), body || null);
       } catch (e) {
-        clearTimeout(timer);
-        delete pending[id];
-        reject(mkErr(0, 'BRIDGE', String(e)));
+        if (!settled) {
+          settled = true;
+          cleanupAbortListener();
+          clearTimeout(timer);
+          delete pending[id];
+          reject(mkErr(0, 'BRIDGE', String(e)));
+        }
       }
     });
+    promise.abort = abortRequest;
+    return promise;
   }
 
   function nativeCanvasUpload(url, headers, fields, image, timeoutMs) {
@@ -108,22 +152,71 @@
     });
   }
 
-  function fetchHttp(method, url, headers, body) {
+  function fetchHttp(method, url, headers, body, timeoutMs, signal) {
     var target = browserUrl(url);
     var requestHeaders = Object.assign({}, headers || {});
     if (target !== url) requestHeaders['X-Pp-Preview'] = '1';
     var opt = { method: method, headers: requestHeaders };
     if (body) opt.body = body;
-    return fetch(target, opt).then(function (r) {
+    var controller = new AbortController();
+    var timer = 0;
+    var timedOut = false;
+    var abortedBySignal = false;
+    var abortListener = null;
+    function cleanupSignal() {
+      if (!signal || !abortListener || typeof signal.removeEventListener !== 'function') return;
+      signal.removeEventListener('abort', abortListener);
+      abortListener = null;
+    }
+    function abort() {
+      abortedBySignal = true;
+      clearTimeout(timer);
+      try { controller.abort(); } catch (e) {}
+    }
+    if (signal) {
+      if (signal.aborted) abort();
+      else if (typeof signal.addEventListener === 'function') {
+        abortListener = abort;
+        signal.addEventListener('abort', abortListener, { once: true });
+      }
+    }
+    opt.signal = controller.signal;
+    if (!abortedBySignal) {
+      timer = setTimeout(function () {
+        timedOut = true;
+        try { controller.abort(); } catch (e) {}
+      }, timeoutMs || 45000);
+    }
+    var promise = fetch(target, opt).then(function (r) {
       return r.text().then(function (t) {
+        cleanupSignal();
         return { status: r.status, text: t, headers: '{}' };
       });
+    }).catch(function (error) {
+      cleanupSignal();
+      if (abortedBySignal || ((error && error.name === 'AbortError') && controller.signal.aborted && !timedOut)) {
+        throw mkErr(0, 'ABORTED', '请求已取消');
+      }
+      if (timedOut) throw mkErr(0, 'TIMEOUT', '请求超时，请检查网络');
+      throw error;
+    }).then(function (value) {
+      clearTimeout(timer);
+      return value;
+    }, function (error) {
+      clearTimeout(timer);
+      throw error;
     });
+    promise.abort = function () {
+      clearTimeout(timer);
+      abortedBySignal = true;
+      try { controller.abort(); } catch (e) {}
+    };
+    return promise;
   }
 
-  function request(method, url, headers, body, timeoutMs) {
-    if (global.Native && global.Native.http) return nativeHttp(method, url, headers, body, timeoutMs);
-    return fetchHttp(method, url, headers, body);
+  function request(method, url, headers, body, timeoutMs, signal) {
+    if (global.Native && global.Native.http) return nativeHttp(method, url, headers, body, timeoutMs, signal);
+    return fetchHttp(method, url, headers, body, timeoutMs, signal);
   }
 
   // Background route preloading can be invalidated before its fetch settles.
@@ -267,6 +360,9 @@
   function switchedError() { return mkErr(0, 'ACCOUNT_CHANGED', '账号已切换'); }
   function authContext() { return { id: vault.activeId, generation: authGeneration }; }
   function contextMatches(context) { return context.id === vault.activeId && context.generation === authGeneration; }
+  function notPersistedError(message) {
+    return mkErr(0, 'AUTH_NOT_PERSISTED', message || '登录状态未能安全保存，请重试');
+  }
 
   function sanitizeUser(user) {
     if (!user || typeof user !== 'object') return null;
@@ -363,6 +459,8 @@
     expire: function (id, reason, forgetPassword) {
       var item = account(id);
       if (!item) return Promise.resolve(false);
+      var previous = JSON.parse(JSON.stringify(vault));
+      var wasActive = vault.activeId === id;
       item.token = '';
       item.refresh = '';
       item.expiresAt = 0;
@@ -372,33 +470,68 @@
         item.rememberPassword = false;
         delete item.savedPassword;
       }
-      if (vault.activeId === id) { vault.activeId = ''; authChanged(reason || 'expired'); }
-      return persistVault();
+      if (wasActive) vault.activeId = '';
+      return persistVault().then(function (saved) {
+        if (!saved) vault = previous;
+        else if (wasActive) authChanged(reason || 'expired');
+        return !!saved;
+      }, function () {
+        vault = previous;
+        return false;
+      });
     },
     switchTo: function (id) {
       var item = account(id);
       if (!item || !item.token) return Promise.reject(mkErr(0, 'ACCOUNT_UNAVAILABLE', '该账号需要重新登录'));
       if (vault.activeId === id) return Promise.resolve(lastPersistOk !== false && AUTH.secureAvailable());
+      var previousId = vault.activeId;
       vault.activeId = id;
       authChanged('switch');
-      return persistVault();
+      return persistVault().then(function (saved) {
+        if (!saved && vault.activeId === id) {
+          vault.activeId = previousId;
+          authChanged('switch');
+        }
+        return saved;
+      });
     },
     remove: function (id) {
+      var item = account(id);
+      if (!item) return Promise.resolve(false);
+      var previous = JSON.parse(JSON.stringify(vault));
       var wasActive = vault.activeId === id;
       vault.accounts = vault.accounts.filter(function (item) { return item.id !== id; });
-      if (wasActive) { vault.activeId = ''; authChanged('remove'); }
-      return persistVault();
+      if (wasActive) vault.activeId = '';
+      return persistVault().then(function (saved) {
+        if (!saved) vault = previous;
+        else if (wasActive) authChanged('remove');
+        return !!saved;
+      }, function () {
+        vault = previous;
+        return false;
+      });
     },
     updateRememberedPassword: function (password, context) {
       if (!contextMatches(context)) return Promise.reject(switchedError());
       var item = activeAccount();
       if (!item || !item.rememberPassword) return Promise.resolve(true);
       item.savedPassword = String(password || '');
-      return persistVault();
+      return persistVault().then(function (saved) {
+        if (!saved) throw notPersistedError('密码已更新，但本机安全保存失败，请重新登录');
+        return true;
+      }, function () {
+        throw notPersistedError('密码已更新，但本机安全保存失败，请重新登录');
+      });
+    },
+    forgetPassword: function (email) {
+      var id = accountId(String(email || '').trim());
+      if (!id || !account(id)) return Promise.resolve(true);
+      return AUTH.expire(id, 'password-reset', true);
     },
     clear: function () { return AUTH.expire(vault.activeId); }
   };
 
+  var legacyKeys = ['token', 'refresh', 'user', 'expires_at'];
   var legacyToken = U.store.get('token', '');
   var legacyUser = U.store.get('user', null);
   var legacyEmail = legacyUser && legacyUser.email;
@@ -411,9 +544,12 @@
       user: sanitizeUser(legacyUser), expiresAt: U.store.get('expires_at', 0), expired: false });
     vault.activeId = legacyId;
     authChanged('migration');
-    persistVault();
+    persistVault().then(function (saved) {
+      if (saved) legacyKeys.forEach(function (key) { U.store.del(key); });
+    }, function () {});
+  } else if (vault.accounts.length) {
+    legacyKeys.forEach(function (key) { U.store.del(key); });
   }
-  ['token', 'refresh', 'user', 'expires_at'].forEach(function (key) { U.store.del(key); });
 
   var refreshing = {};
   var passwordRelogins = {};
@@ -448,7 +584,12 @@
       item.expiresAt = 0;
       applySession(item, data);
       passwordRevision = sessionRevision;
-      return persistVault().then(function () { return { password: true }; });
+      return persistVault().then(function (saved) {
+        if (!saved) throw notPersistedError();
+        return { password: true };
+      }, function () {
+        throw notPersistedError();
+      });
     }).then(function (result) {
       delete passwordRelogins[key];
       return result;
@@ -487,7 +628,12 @@
       var refreshed = handle(res, j);
       if (!refreshed || !refreshed.access_token) throw mkErr(res.status, 'BAD_SESSION', '刷新登录状态失败，请稍后再试');
       applySession(item, refreshed);
-      return persistVault().then(function () { return refreshed; });
+      return persistVault().then(function (saved) {
+        if (!saved) throw notPersistedError('登录状态已更新，但本机安全保存失败，请重新登录');
+        return refreshed;
+      }, function () {
+        throw notPersistedError('登录状态已更新，但本机安全保存失败，请重新登录');
+      });
     }).then(function (d) { delete refreshing[key]; return d; }, function (e) { delete refreshing[key]; throw e; });
     return refreshing[key];
   }
@@ -554,7 +700,7 @@
       var revision = sessionRevision;
       var attemptHeaders = Object.assign({}, headers);
       if (retries) attemptHeaders.Authorization = 'Bearer ' + AUTH.token();
-      return request(method, url, attemptHeaders, body).then(function (res) {
+      return request(method, url, attemptHeaders, body, opts.timeoutMs, opts.signal).then(function (res) {
         if (tracked && !contextMatches(context)) throw switchedError();
         var j = parse(res);
         if (res.status === 0) {
@@ -562,7 +708,7 @@
           try { var errHeaders = JSON.parse(res.headers || '{}'); if (errHeaders.error) message = errHeaders.error; } catch (e) {}
           throw mkErr(0, 'NETWORK', message);
         }
-        if (res.status === 401 && opts.auth !== false && context.id) {
+        if (res.status === 401 && opts.auth !== false && opts.recoverAuth !== false && context.id) {
           if (retries >= 2 || passwordAttempted) {
             if (revision !== sessionRevision) throw expiredError();
             return AUTH.expire(context.id).then(function () { throw expiredError(); });
@@ -579,13 +725,18 @@
   }
 
   function handle(res, j) {
+    var raw = String(res.text || '').trim();
+    var message = j && (j.message || j.error || j.msg || (typeof j.code === 'string' ? j.code : ''));
+    if (res.status >= 400) {
+      throw mkErr(res.status, j && j.code || 'HTTP_' + res.status,
+        localize(message) || '服务暂不可用 (' + res.status + ')');
+    }
     if (!j) {
-      if (res.status >= 400) throw mkErr(res.status, 'HTTP_' + res.status, '服务暂不可用 (' + res.status + ')');
-      return {};
+      if (!raw) return {};
+      throw mkErr(res.status, 'BAD_JSON', '接口返回无法解析：' + raw.slice(0, 200));
     }
     if (j.code === 0 || j.code === 'SUCCESS' || j.code === 200) return j.data;
-    var msg = j.message || j.error || j.msg || (typeof j.code === 'string' ? j.code : '请求失败');
-    throw mkErr(res.status >= 400 ? res.status : 400, j.code, localize(msg));
+    throw mkErr(res.status, j.code || 'API_ERROR', localize(message) || '请求失败');
   }
 
   function canvasRequest(method, path, opts) {
@@ -892,8 +1043,29 @@
     },
     logout: function () {
       var context = authContext();
-      api('/auth/logout', { method: 'POST' }).catch(function () {});
-      return AUTH.expire(context.id, 'logout').then(function (saved) { return { saved: saved }; });
+      var remote = api('/auth/logout', {
+        method: 'POST', trackAuth: false, recoverAuth: false, timeoutMs: 12000
+      }).then(function () {
+        return { confirmed: true, error: null };
+      }, function (error) {
+        return { confirmed: false, error: error };
+      });
+      var local = AUTH.expire(context.id, 'logout').then(function (saved) {
+        return { saved: !!saved, error: null };
+      }, function (error) {
+        return { saved: false, error: error };
+      });
+      return Promise.all([remote, local]).then(function (results) {
+        var remoteResult = results[0];
+        var localResult = results[1];
+        return {
+          saved: localResult.saved,
+          loggedOut: localResult.saved,
+          remote: remoteResult.confirmed ? 'confirmed' : 'unconfirmed',
+          remoteError: remoteResult.error ? (remoteResult.error.message || String(remoteResult.error)) : '',
+          error: localResult.error || null
+        };
+      });
     },
 
     keys: function (page, size, filters) {
@@ -956,25 +1128,30 @@
 
     subscriptions: function () { return api('/subscriptions/active'); },
     // ---- raw OpenAI-compatible calls (used by chat fallbacks & images) ----
-    v1Post: function (path, key, payload, timeoutMs) {
-      return request('POST', V1 + path, {
+    v1Post: function (path, key, payload, timeoutMs, signal) {
+      var requestPromise = request('POST', V1 + path, {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
         'Accept-Language': 'zh',
         'X-User-UI-Request': '1',
         'Authorization': 'Bearer ' + key
-      }, JSON.stringify(payload), timeoutMs || 120000).then(function (res) {
+      }, JSON.stringify(payload), timeoutMs || 120000, signal);
+      var transportPromise = requestPromise.then(function (res) {
         var j = parse(res);
         if (res.status >= 400) throw mkErr(res.status, 'HTTP_' + res.status, readError(j, res.text));
         if (!j) throw mkErr(res.status, 'BAD_JSON', '接口返回无法解析：' + String(res.text || '').slice(0, 200));
         if (j.error && !j.choices && !j.data) throw mkErr(res.status, 'API_ERROR', readError(j, res.text));
         return j;
       });
+      transportPromise.abort = function () {
+        if (requestPromise && typeof requestPromise.abort === 'function') requestPromise.abort();
+      };
+      return transportPromise;
     },
-    chatOnce: function (key, payload) {
+    chatOnce: function (key, payload, options) {
       var body = Object.assign({}, payload);
       body.stream = false;
-      return Api.v1Post('/chat/completions', key, body, 150000);
+      return Api.v1Post('/chat/completions', key, body, 150000, options && options.signal);
     },
     generateImage: function (key, payload) {
       return Api.v1Post('/images/generations', key, payload, 180000);
@@ -986,8 +1163,16 @@
       }, null)
         .then(function (res) {
           var j = parse(res);
-          if (!j || res.status >= 400) throw mkErr(res.status, 'MODELS', (j && j.error && j.error.message) || '无法获取模型列表');
-          return j.data || j;
+          var message = j && (
+            typeof j.error === 'string' ? j.error :
+              j.error && (j.error.message || j.error.msg || j.error.code) ||
+              j.message || j.msg || ''
+          );
+          if (!j || res.status >= 400) throw mkErr(res.status, 'MODELS', localize(message) || '无法获取模型列表');
+          if (Array.isArray(j)) return j;
+          if (Array.isArray(j.data)) return j.data;
+          if (Array.isArray(j.models)) return j;
+          throw mkErr(res.status, 'MODELS', localize(message) || '接口未返回有效模型列表');
         });
     },
 
@@ -1141,6 +1326,7 @@
     var lifecycle = null;
     var watchdog = 0;
     var ctrl = null;
+    var reader = null;
     var idleMs = Math.max(10000, Number(handlers.idleTimeoutMs) || 90000);
     var finished = false;
 
@@ -1149,6 +1335,15 @@
         if (global.Native && global.Native.stream) global.Native.abort(id);
         else if (ctrl) ctrl.abort();
       } catch (e) {}
+      var activeReader = reader;
+      reader = null;
+      if (activeReader) {
+        try {
+          var cancelled = activeReader.cancel();
+          if (cancelled && typeof cancelled.catch === 'function') cancelled.catch(function () {});
+        } catch (e) {}
+        try { activeReader.releaseLock(); } catch (e) {}
+      }
       delete streams[id];
     }
 
@@ -1174,6 +1369,7 @@
       }
       finished = true;
       clearTimeout(watchdog);
+      stopTransport();
       if (kind === 'done' && handlers.onDone) handlers.onDone();
     }
 
@@ -1212,24 +1408,31 @@
       fetch(streamUrl, {
         method: 'POST', headers: headers, body: JSON.stringify(payload), signal: ctrl.signal
       }).then(function (r) {
+        if (finished) return;
         if (!r.ok) {
           return r.text().then(function (t) {
             parser.error(t || ('HTTP ' + r.status), r.status);
           });
         }
         if (!r.body) throw new Error('接口未返回流式内容');
-        var reader = r.body.getReader();
+        reader = r.body.getReader();
         var dec2 = new TextDecoder();
         function pump() {
-          return reader.read().then(function (res) {
+          var activeReader = reader;
+          if (finished || !activeReader) return Promise.resolve();
+          return activeReader.read().then(function (res) {
+            if (finished) return;
             if (res.done) { parser.push(dec2.decode()); parser.end(); return; }
             var chunk = dec2.decode(res.value, { stream: true });
             parser.push(chunk);
+            if (finished) return;
             return pump();
           });
         }
         return pump();
-      }).catch(function (e) { if (e.name !== 'AbortError') parser.error(e.message); })
+      }).catch(function (e) {
+        if (!finished && e.name !== 'AbortError' && e.code !== 'ABORTED') parser.error(e.message);
+      })
         .then(function () { delete streams[id]; });
       return {
         abort: function () {
@@ -1244,28 +1447,110 @@
   }
 
   function makeSseParser(h) {
-    var buffer = '', finished = false;
-    function line(text) {
-      if (finished || text.indexOf('data:') !== 0) return;
-      var data = text.slice(5).trim();
-      if (data === '[DONE]') { end(); return; }
-      try { var value = JSON.parse(data); } catch (e) { return; }
-      if (h.onEvent) h.onEvent(value);
-    }
-    function end() {
+    var maxEventChars = Number(global.__PP_SSE_MAX_EVENT_CHARS) > 0
+      ? Number(global.__PP_SSE_MAX_EVENT_CHARS) : 1048576;
+    var maxTotalChars = Number(global.__PP_SSE_MAX_TOTAL_CHARS) > 0
+      ? Number(global.__PP_SSE_MAX_TOTAL_CHARS) : 16777216;
+    var buffer = '', dataLines = [], eventChars = 0, totalChars = 0;
+    var finished = false, doneSeen = false;
+
+    function fail(message) {
       if (finished) return;
       finished = true;
+      if (h.onError) h.onError(message, 0);
+    }
+
+    function finish() {
+      if (finished) return;
+      finished = true;
+      if (!doneSeen) {
+        if (h.onError) h.onError('流式响应中断，请重试', 0);
+        return;
+      }
       if (h.onDone) h.onDone();
     }
+
+    function dispatch() {
+      if (finished || !dataLines.length) return;
+      var data = dataLines.join('\n');
+      dataLines = [];
+      eventChars = 0;
+      if (!data) return;
+      if (data.trim() === '[DONE]') {
+        doneSeen = true;
+        finish();
+        return;
+      }
+      try {
+        var value = JSON.parse(data);
+      } catch (e) {
+        fail('流式响应格式无效，请重试');
+        return;
+      }
+      if (h.onEvent) h.onEvent(value);
+    }
+
+    function line(text) {
+      if (finished) return;
+      if (!text) {
+        dispatch();
+        return;
+      }
+      if (text.charAt(0) === ':') return;
+      var colon = text.indexOf(':');
+      var field = colon < 0 ? text : text.slice(0, colon);
+      if (field !== 'data') return;
+      var value = colon < 0 ? '' : text.slice(colon + 1);
+      if (value.charAt(0) === ' ') value = value.slice(1);
+      eventChars += value.length + (dataLines.length ? 1 : 0);
+      if (eventChars > maxEventChars) {
+        fail('单个流式响应事件过大，已停止接收');
+        return;
+      }
+      dataLines.push(value);
+    }
+
+    function drain(final) {
+      while (!finished) {
+        var lf = buffer.indexOf('\n');
+        var cr = buffer.indexOf('\r');
+        var index = lf < 0 ? cr : (cr < 0 || lf < cr ? lf : cr);
+        if (index < 0) break;
+        if (buffer.charAt(index) === '\r' && index + 1 === buffer.length && !final) break;
+        var width = buffer.charAt(index) === '\r' && buffer.charAt(index + 1) === '\n' ? 2 : 1;
+        var text = buffer.slice(0, index);
+        buffer = buffer.slice(index + width);
+        line(text);
+      }
+      if (!finished && buffer.length + eventChars > maxEventChars) {
+        fail('单个流式响应事件过大，已停止接收');
+      }
+    }
+
     return {
       push: function (chunk) {
         if (finished) return;
-        buffer += chunk;
-        var lines = buffer.split(/\n/);
-        buffer = lines.pop();
-        lines.forEach(function (part) { line(part.replace(/\r$/, '')); });
+        var text = String(chunk || '');
+        totalChars += text.length;
+        if (totalChars > maxTotalChars) {
+          fail('流式响应累计内容过大，已停止接收');
+          return;
+        }
+        buffer += text;
+        drain(false);
       },
-      end: function () { if (buffer) line(buffer.replace(/\r$/, '')); end(); },
+      end: function () {
+        if (finished) return;
+        drain(true);
+        if (finished) return;
+        if (buffer) {
+          var rest = buffer;
+          buffer = '';
+          line(rest);
+        }
+        if (!finished) dispatch();
+        if (!finished) finish();
+      },
       error: function (msg, status) {
         if (finished) return;
         finished = true;

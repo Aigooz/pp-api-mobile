@@ -4,6 +4,12 @@
   var U = global.U;
   var C = global.PagesCore;
   var h = C.h, card = C.card;
+  var authInputSeq = 0;
+
+  function authInputId(input, hint) {
+    if (!input.id) input.id = 'pp-auth-' + (hint || 'input') + '-' + (++authInputSeq);
+    return input.id;
+  }
 
   function authShell(title, subtitle, body, footer) {
     return h('div', { class: 'page auth-page' },
@@ -22,7 +28,7 @@
   }
 
   function field(label, input) {
-    return h('div', { class: 'field' }, h('label', null, label), input);
+    return h('div', { class: 'field' }, h('label', { for: authInputId(input, 'field') }, label), input);
   }
 
   // Password input with a show/hide switch, so the value is always readable.
@@ -42,7 +48,7 @@
       try { input.focus(); } catch (e) {}
     });
     return h('div', { class: 'field' },
-      h('label', null, label),
+      h('label', { for: authInputId(input, 'password') }, label),
       h('div', { class: 'field-pw' }, input, btn)
     );
   }
@@ -68,6 +74,7 @@
     var pass = h('input', { class: 'input', type: 'password', placeholder: '输入密码', autocomplete: 'current-password' });
     var remembered = Api.AUTH.remembered(email.value.trim());
     var remember = h('input', { type: 'checkbox', checked: remembered.enabled, disabled: !Api.AUTH.secureAvailable(), 'aria-label': '记住密码，失效后自动登录' });
+    authInputId(remember, 'remember-login');
     if (remembered.enabled) pass.value = remembered.password;
     var btn = h('button', { class: 'btn btn-primary btn-block', style: { marginTop: '6px', height: '48px' } }, '登录');
     var gate = h('div', { class: 'auth-agreement-gate', hidden: true });
@@ -148,11 +155,13 @@
 
     function open2fa(credentials) {
       var code = h('input', { class: 'input', placeholder: '6 位动态验证码', inputmode: 'numeric' });
+      authInputId(code, 'two-factor-code');
       var verifying = false;
       var secondFactorPayload = { email: credentials.email, password: credentials.password, code: '', totp_code: '' };
       var twoFactorPanel = U.sheet({
         title: '两步验证',
-        body: h('div', null, h('p', { class: 'small muted' }, '该账号开启了两步验证，请输入验证器中的 6 位验证码。'), code),
+        body: h('div', null, h('label', { class: 'small muted', for: authInputId(code, 'two-factor-code') },
+          '该账号开启了两步验证，请输入验证器中的 6 位验证码。'), code),
         actions: [
           { label: '取消' },
           {
@@ -183,7 +192,7 @@
       gate,
       field('邮箱', email),
       pwField('密码', pass),
-      h('label', { class: 'remember-password' },
+      h('label', { class: 'remember-password', for: authInputId(remember, 'remember-login') },
         remember,
         h('span', null, '记住密码，失效后自动登录'),
         h('small', null, Api.AUTH.secureAvailable() ? '仅保存在此设备的安全存储中' : '当前环境不支持安全保存密码')
@@ -211,6 +220,7 @@
     var pass = h('input', { class: 'input', type: 'password', placeholder: '至少 8 位，建议混合字母数字' });
     var pass2 = h('input', { class: 'input', type: 'password', placeholder: '再次输入密码' });
     var agree = h('input', { type: 'checkbox', style: { width: '16px', height: '16px', accentColor: 'var(--teal)' } });
+    authInputId(agree, 'register-agreement');
     var sendBtn = h('button', { class: 'btn', style: { height: '46px', minWidth: '104px' } }, '发送验证码');
     var countdown = 0;
     var timer = null;
@@ -294,12 +304,12 @@
     var body = h('div', null,
       field('邮箱', email),
       h('div', { class: 'field' },
-        h('label', null, '邮箱验证码'),
+        h('label', { for: authInputId(code, 'register-code') }, '邮箱验证码'),
         h('div', { class: 'input-group' }, code, sendBtn)
       ),
       pwField('设置密码', pass),
       pwField('确认密码', pass2),
-      h('label', { class: 'row', style: { fontSize: '12.5px', color: 'var(--muted)', margin: '4px 0 10px' } },
+      h('label', { class: 'row', for: authInputId(agree, 'register-agreement'), style: { fontSize: '12.5px', color: 'var(--muted)', margin: '4px 0 10px' } },
         agree,
         h('span', null, '我已阅读并同意 ', h('a', { href: Api.ORIGIN + '/legal/terms', onclick: function (ev) { ev.preventDefault(); C.open(Api.ORIGIN + '/legal/terms'); } }, '服务条款'), ' 与 ',
           h('a', { href: Api.ORIGIN + '/legal/privacy', onclick: function (ev) { ev.preventDefault(); C.open(Api.ORIGIN + '/legal/privacy'); } }, '隐私政策'))
@@ -344,22 +354,32 @@
         return;
       }
       btn.disabled = true;
-      Api.reset({ email: email.value.trim(), verify_code: code.value.trim(), new_password: pass.value })
+      var address = email.value.trim();
+      Api.reset({ email: address, verify_code: code.value.trim(), new_password: pass.value })
         .then(function () {
-          U.toast('密码已重置，请登录', 'ok');
-          App.go('#/login', true);
+          return Api.AUTH.forgetPassword(address).then(function (saved) {
+            U.toast(saved ? '密码已重置，请登录' :
+              '密码已重置，但本机会话清理失败，请重启应用后重新登录', saved ? 'ok' : 'err');
+            App.go('#/login', true);
+          });
         }).catch(function (e) {
           U.toast(e.message + '（也可在官网网页完成重置）', 'err');
         }).then(function () { btn.disabled = false; });
     });
 
-    return authShell('找回密码', '通过邮箱验证码重置登录密码', h('div', null,
+    var page = authShell('找回密码', '通过邮箱验证码重置登录密码', h('div', null,
       field('注册邮箱', email),
-      h('div', { class: 'field' }, h('label', null, '验证码'), h('div', { class: 'input-group' }, code, sendBtn)),
+      h('div', { class: 'field' }, h('label', { for: authInputId(code, 'forgot-code') }, '验证码'),
+        h('div', { class: 'input-group' }, code, sendBtn)),
       pwField('新密码', pass),
       btn,
       h('div', { style: { textAlign: 'center', marginTop: '12px' } }, h('a', { href: '#/login', class: 'small' }, '返回登录'))
     ));
+    page.addEventListener('pp:page-dispose', function () {
+      clearInterval(timer);
+      timer = null;
+    });
+    return page;
   }
 
   global.PagesAuth = { renderLogin: renderLogin, renderRegister: renderRegister, renderForgot: renderForgot };

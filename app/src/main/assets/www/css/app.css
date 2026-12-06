@@ -13,7 +13,7 @@
   --ink: #151517;
   --ink-2: #3a3d42;
   --muted: #6e6e73;
-  --muted-2: #9a9aa1;
+  --muted-2: #626269;
   --line: #e4e6ea;
   --danger: #e5484d;
   --warn: #e0951b;
@@ -68,7 +68,7 @@
   --ink: #f3f4f6;
   --ink-2: #d6d9dd;
   --muted: #9aa0a6;
-  --muted-2: #767c83;
+  --muted-2: #8b9299;
   --line: #262b30;
   --teal-soft: rgba(44, 145, 228, .18);
   --orange: #f2994a;
@@ -87,7 +87,7 @@
     --ink: #f3f4f6;
     --ink-2: #d6d9dd;
     --muted: #9aa0a6;
-    --muted-2: #767c83;
+    --muted-2: #8b9299;
     --line: #262b30;
     --teal-soft: rgba(44, 145, 228, .18);
     --orange: #f2994a;
@@ -773,6 +773,15 @@ main::-webkit-scrollbar { width: 0; }
 }
 .list-item:last-child { border-bottom: 0; }
 .list-item:active { background: var(--surface-2); }
+.list-item-button {
+  width: 100%; border: 0; border-bottom: 1px solid var(--line);
+  border-radius: 0; color: inherit; font: inherit; text-align: left;
+  -webkit-appearance: none; appearance: none;
+}
+.list-item-button:last-child { border-bottom: 0; }
+.list-item-button:focus-visible {
+  outline: 2px solid var(--teal); outline-offset: -2px; background: var(--surface-2);
+}
 .list-item .li-icon {
   width: 32px; height: 32px; border-radius: 10px; display: grid; place-items: center;
   background: var(--teal-soft); color: var(--teal); flex: 0 0 auto;
@@ -1928,6 +1937,7 @@ body.chat-mode .bottom-fade { height: calc(var(--tabbar-space, 92px) + 122px); }
   animation: slideUp .26s cubic-bezier(.2, .8, .3, 1) both;
   box-shadow: 0 -12px 40px rgba(0, 0, 0, .18);
 }
+.sheet:focus { outline: none; }
 @keyframes slideUp { from { transform: translateY(100%); } to { transform: none; } }
 @media (prefers-reduced-motion: reduce) {
   .sheet, .scrim { animation: none; }
@@ -4227,6 +4237,10 @@ button.dashboard-quality-item:active {
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--surface);
+  cursor: pointer;
+}
+.image-card:focus-visible {
+  outline: 3px solid var(--teal); outline-offset: -3px;
 }
 .image-card-visual {
   position: relative;
@@ -4330,12 +4344,12 @@ button.dashboard-quality-item:active {
 }
 .image-card-delete {
   position: absolute;
-  right: 5px;
-  top: 5px;
+  right: 0;
+  top: 0;
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
   border-radius: 50%;
@@ -4960,5 +4974,13 @@ button.dashboard-quality-item:active {
   }
   .image-page .image-attach {
     grid-template-columns: 34px minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
   }
 }

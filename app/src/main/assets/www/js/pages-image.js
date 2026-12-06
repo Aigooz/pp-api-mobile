@@ -33,6 +33,8 @@
   var FAILED = ['failed', 'error', 'cancelled', 'canceled'];
   var PENDING = ['queued', 'pending', 'submitted', 'starting'];
   var RUNNING = ['running', 'processing', 'in_progress', 'in-progress', 'generating'];
+  var LOCAL_TASK_LIMIT = 30;
+  var localTaskTrimNotice = 0;
 
   function arrOf(value) {
     if (Array.isArray(value)) return value;
@@ -452,10 +454,39 @@
     return 'image_tasks:' + (global.Api.AUTH.currentId() || 'guest');
   }
 
+  function trimLocalTasks(tasks) {
+    var source = Array.isArray(tasks) ? tasks : [];
+    var valid = source.filter(function (task) {
+      return task && (isRunning(task) || isFailed(task));
+    });
+    var runningCount = valid.filter(isRunning).length;
+    var retainedOther = Math.max(0, LOCAL_TASK_LIMIT - runningCount);
+    var kept = [];
+    var dropped = 0;
+    valid.forEach(function (task) {
+      if (isRunning(task)) {
+        kept.push(task);
+      } else if (retainedOther > 0) {
+        retainedOther--;
+        kept.push(task);
+      } else {
+        dropped++;
+      }
+    });
+    if (dropped) localTaskTrimNotice += dropped;
+    return { tasks: kept, dropped: dropped, removed: source.length - kept.length };
+  }
+
+  function consumeLocalTaskTrimNotice() {
+    var count = localTaskTrimNotice;
+    localTaskTrimNotice = 0;
+    return count;
+  }
+
   function loadLocalTasks() {
     var list = U.store.get(localTaskKey(), []);
     if (!Array.isArray(list)) return [];
-    return list.filter(function (task) { return task && (task.id || task.status); }).map(function (task) {
+    var sanitized = list.filter(function (task) { return task && (task.id || task.status); }).map(function (task) {
       // Keep only metadata locally. Remote image URLs stay in the server history.
       var clone = Object.assign({}, task);
       delete clone.image_urls;
@@ -463,7 +494,10 @@
       delete clone.url;
       delete clone.result_url;
       return clone;
-    }).slice(0, 30);
+    });
+    var trimmed = trimLocalTasks(sanitized);
+    if (trimmed.removed) U.store.set(localTaskKey(), trimmed.tasks);
+    return trimmed.tasks;
   }
 
   function mergeTaskRecords(left, right) {
@@ -479,9 +513,9 @@
   }
 
   function saveLocalTasks(tasks) {
-    U.store.set(localTaskKey(), tasks.filter(function (task) {
-      return task && (isRunning(task) || isFailed(task));
-    }).slice(0, 30));
+    var trimmed = trimLocalTasks(tasks);
+    U.store.set(localTaskKey(), trimmed.tasks);
+    return trimmed;
   }
 
   function taskPrompt(task) {
@@ -776,7 +810,8 @@
       promptExamples: [],
       promptsState: 'loading',
       target: 'loading',
-      error: ''
+      error: '',
+      localTrimNotice: 0
     };
     function saveSettings() {
       U.store.set(settingsKey, { size: size.key, count: count, quality: quality.key });
@@ -784,7 +819,17 @@
     var pollTimer = 0;
     var pollInFlight = false;
     var disposed = false;
+    var pageActive = false;
+    var pollingPausedAt = 0;
+    var pollEpoch = 0;
+    var pollDelay = 1800;
+    var pollWatches = Object.create(null);
+    var visibleSyncInFlight = false;
     var pageGeneration = 0;
+    var POLL_MAX_DELAY = 30000;
+    var POLL_REQUEST_TIMEOUT = 45000;
+    var POLL_TOTAL_TIMEOUT = 30 * 60 * 1000;
+    var POLL_STALL_TIMEOUT = 10 * 60 * 1000;
     var fileInput = U.el('input', {
       type: 'file', accept: 'image/png,image/jpeg,image/webp', hidden: true,
       'aria-label': '选择参考图', onchange: function (event) {
@@ -866,6 +911,7 @@
     }, h('span', { html: U.ic('sparkle', 18) }), h('span', null, '生成'));
     var authHost = h('div', { class: 'image-auth' });
     var historyHost = h('div', { class: 'image-history' });
+    var historyHint = h('small', null, '任务会自动刷新');
     var examplesHost = h('div', { class: 'image-examples' });
     var statusHost = h('div', { class: 'image-status' });
     var submitError = h('div', { class: 'image-submit-error', hidden: true });
@@ -990,7 +1036,13 @@
       var urls = imageUrls(task);
       var status = statusOf(task);
       var id = taskId(task);
-      var card = h('article', { class: 'image-card', 'data-task-id': id });
+      var card = h('article', {
+        class: 'image-card',
+        'data-task-id': id,
+        role: urls.length ? 'button' : null,
+        tabindex: urls.length ? '0' : null,
+        'aria-label': urls.length ? '查看生成结果' : null
+      });
       var visual = h('div', { class: 'image-card-visual' + (urls.length ? ' has-image' : '') });
       if (urls.length) {
         var img = h('img', {
@@ -1003,15 +1055,15 @@
           visual.innerHTML = '';
           visual.appendChild(h('div', { class: 'image-card-broken' }, h('span', { html: U.ic('image', 24) }), '图片无法载入'));
         });
+      } else if (isFailed(task)) {
+        visual.appendChild(h('div', { class: 'image-broken' },
+          h('span', { html: U.ic('alert', 24) }), h('strong', null, '生成失败'),
+          h('small', null, safeText(task.error && (task.error.message || task.error) || '可以调整提示词后重试'))));
       } else if (isRunning(task)) {
         visual.appendChild(h('div', { class: 'image-pending' },
           h('span', { class: 'image-spinner' }),
           h('strong', null, PENDING.indexOf(status) >= 0 ? '等待生成' : '正在生成'),
           h('small', null, fromHistory ? '任务仍在处理，稍后自动刷新' : '结果会自动出现在这里')));
-      } else if (isFailed(task)) {
-        visual.appendChild(h('div', { class: 'image-broken' },
-          h('span', { html: U.ic('alert', 24) }), h('strong', null, '生成失败'),
-          h('small', null, safeText(task.error && (task.error.message || task.error) || '可以调整提示词后重试'))));
       } else {
         visual.appendChild(h('div', { class: 'image-card-broken' },
           h('span', { html: U.ic('image', 24) }), '结果已过期'));
@@ -1031,7 +1083,16 @@
         statusHost.textContent = '有任务正在生成';
         statusHost.classList.add('active');
       }
-      if (urls.length) card.addEventListener('click', function () { openResult(task, task, deleteTask); });
+      if (urls.length) {
+        var openCard = function (event) {
+          if (event.type === 'keydown' && event.key !== 'Enter' && event.key !== ' ' && event.key !== 'Spacebar') return;
+          event.preventDefault();
+          event.stopPropagation();
+          openResult(task, task, deleteTask);
+        };
+        card.addEventListener('click', openCard);
+        card.addEventListener('keydown', openCard);
+      }
       return card;
     }
 
@@ -1054,6 +1115,10 @@
     }
 
     function paintHistory() {
+      var trimmed = consumeLocalTaskTrimNotice();
+      if (trimmed) state.localTrimNotice += trimmed;
+      historyHint.textContent = state.localTrimNotice ?
+        '已清理 ' + state.localTrimNotice + ' 条较早记录，进行中的任务会保留' : '任务会自动刷新';
       historyHost.innerHTML = '';
       var tasks = state.tasks.slice().sort(function (a, b) {
         var at = new Date(taskTime(a)).getTime() || 0;
@@ -1075,6 +1140,167 @@
       }
     }
 
+    function isAuthError(error) {
+      return !!error && (error.status === 401 || error.code === 'CANVAS_AUTH' ||
+        error.code === 'UNAUTHORIZED');
+    }
+
+    function isDocumentHidden() {
+      return !!(global.document && (global.document.hidden ||
+        global.document.visibilityState === 'hidden'));
+    }
+
+    function isTaskPollingActive() {
+      return !disposed && started && pageActive && !isDocumentHidden();
+    }
+
+    function clearPollTimer() {
+      if (pollTimer) clearTimeout(pollTimer);
+      pollTimer = 0;
+    }
+
+    function cancelTaskPolling() {
+      clearPollTimer();
+      pollEpoch++;
+    }
+
+    function pauseTaskPolling() {
+      if (!pollingPausedAt) pollingPausedAt = Date.now();
+      cancelTaskPolling();
+    }
+
+    function resumePollClock() {
+      if (!pollingPausedAt) return;
+      var pausedFor = Math.max(0, Date.now() - pollingPausedAt);
+      pollingPausedAt = 0;
+      Object.keys(pollWatches).forEach(function (key) {
+        var watch = pollWatches[key];
+        if (!watch) return;
+        watch.startedAt += pausedFor;
+        watch.lastProgressAt += pausedFor;
+      });
+    }
+
+    function resetPollBackoff() {
+      pollDelay = 1800;
+    }
+
+    function growPollBackoff() {
+      pollDelay = Math.min(POLL_MAX_DELAY, Math.max(1800, pollDelay * 2));
+      return pollDelay;
+    }
+
+    function withTimeout(promise, timeoutMs) {
+      return new Promise(function (resolve, reject) {
+        var timer = setTimeout(function () {
+          reject({ code: 'POLL_TIMEOUT', message: '进度刷新请求超时' });
+        }, timeoutMs);
+        Promise.resolve(promise).then(function (value) {
+          clearTimeout(timer);
+          resolve(value);
+        }, function (error) {
+          clearTimeout(timer);
+          reject(error);
+        });
+      });
+    }
+
+    function setPollStatus(message, failed) {
+      statusHost.textContent = message || '';
+      statusHost.classList.toggle('active', !!message && !failed);
+      statusHost.classList.toggle('error', !!failed);
+    }
+
+    function markTaskAuthError(error) {
+      cancelTaskPolling();
+      state.auth = 'error';
+      state.history = 'error';
+      state.error = errorMessage(error || { status: 401 });
+      paint();
+      setPollStatus(state.error + '，请点刷新或重试恢复', true);
+    }
+
+    function pollWatchKey(task) {
+      return clientTaskId(task) || taskId(task) || taskKeys(task)[0] || '';
+    }
+
+    function pollProgressSignature(task) {
+      if (!task) return '';
+      return JSON.stringify([
+        statusOf(task),
+        safeText(task.updated_at || task.updatedAt || task.progress_updated_at),
+        safeText(task.progress || task.progress_text || task.percent || task.progress_percent),
+        imageUrls(task),
+        safeText(task.error && (task.error.message || task.error))
+      ]);
+    }
+
+    function pollWatch(task, now) {
+      var key = pollWatchKey(task);
+      if (!key) return null;
+      var watch = pollWatches[key];
+      if (!watch) {
+        watch = {
+          startedAt: now,
+          lastProgressAt: now,
+          signature: pollProgressSignature(task)
+        };
+        pollWatches[key] = watch;
+      }
+      return watch;
+    }
+
+    function updatePollWatches(values, now) {
+      var progressed = false;
+      state.tasks.filter(isRunning).forEach(function (task) {
+        var responseTask = values.filter(function (value) {
+          return sameTask(value, task);
+        })[0] || task;
+        var watch = pollWatch(task, now);
+        if (!watch) return;
+        var signature = pollProgressSignature(responseTask);
+        if (watch.signature !== signature) {
+          watch.signature = signature;
+          watch.lastProgressAt = now;
+          progressed = true;
+        }
+      });
+      var liveKeys = Object.create(null);
+      state.tasks.filter(isRunning).forEach(function (task) {
+        var key = pollWatchKey(task);
+        if (key) liveKeys[key] = true;
+      });
+      Object.keys(pollWatches).forEach(function (key) {
+        if (!liveKeys[key]) delete pollWatches[key];
+      });
+      return progressed;
+    }
+
+    function expireStalledTasks(now) {
+      var expired = [];
+      state.tasks.slice().forEach(function (task) {
+        if (!isRunning(task)) return;
+        var watch = pollWatch(task, now);
+        if (!watch) return;
+        var totalAge = now - watch.startedAt;
+        var stalledFor = now - watch.lastProgressAt;
+        if (totalAge < POLL_TOTAL_TIMEOUT && stalledFor < POLL_STALL_TIMEOUT) return;
+        var reason = totalAge >= POLL_TOTAL_TIMEOUT ?
+          '任务等待时间过长，已停止自动刷新' :
+          '任务长时间没有新的进度，已停止自动刷新';
+        expired.push(mergeTaskRecords(task, {
+          status: 'failed',
+          error: reason + '，点击刷新继续查询',
+          pollTimedOut: true,
+          updated_at: new Date(now).toISOString()
+        }));
+        var key = pollWatchKey(task);
+        if (key) delete pollWatches[key];
+      });
+      expired.forEach(updateTask);
+      return expired.length;
+    }
+
     function loadHistory(jwt) {
       if (!target || !target.channelId) return Promise.resolve();
       pageGeneration++;
@@ -1086,15 +1312,21 @@
         state.tasks = mergeTasks(tasks);
         state.history = 'ready';
         paintHistory();
-        resumeTasks(jwt);
+        resumeTasks(jwt, { reset: true });
       }).catch(function (error) {
         if (disposed || generation !== pageGeneration) return;
         state.history = 'error';
-        state.error = errorMessage(error);
         state.tasks = mergeTasks([]);
+        if (isAuthError(error)) {
+          markTaskAuthError(error);
+          return;
+        }
         paintHistory();
-        statusHost.textContent = state.error;
-        statusHost.classList.add('error');
+        setPollStatus('生图记录同步失败，稍后自动重试', true);
+        if (isTaskPollingActive() && state.tasks.some(isRunning)) {
+          growPollBackoff();
+          resumeTasks(jwt, { delay: pollDelay });
+        }
       });
     }
 
@@ -1142,6 +1374,10 @@
       if (index >= 0) state.tasks[index] = mergeTaskRecords(state.tasks[index], task);
       else state.tasks.unshift(task);
       saveTask(task);
+      if (!isRunning(task)) {
+        var key = pollWatchKey(task);
+        if (key) delete pollWatches[key];
+      }
     }
 
     function deleteTask(task) {
@@ -1149,13 +1385,15 @@
       if (!id) return;
       var taskRecord = task;
       function removeLocal() {
+        var watchKey = pollWatchKey(taskRecord);
+        if (watchKey) delete pollWatches[watchKey];
         state.tasks = state.tasks.filter(function (item) { return !sameTask(item, taskRecord); });
         saveLocalTasks(loadLocalTasks().filter(function (item) { return !sameTask(item, taskRecord); }));
         U.closeOverlay();
         paintHistory();
         U.toast('已删除记录', 'ok');
       }
-      if (!global.Api.AUTH.isLogged() || /^local:/.test(id)) {
+      if (!global.Api.AUTH.isLogged() || (task.localOnly && isFailed(task)) || /^local:/.test(id)) {
         removeLocal();
         return;
       }
@@ -1169,58 +1407,154 @@
         .catch(function (error) { U.toast(errorMessage(error), 'err'); });
     }
 
-    function resumeTasks(jwt) {
-      clearTimeout(pollTimer);
-      if (disposed || !target || !target.channelId) return;
+    function resumeTasks(jwt, options) {
+      options = options || {};
+      clearPollTimer();
+      if (!isTaskPollingActive() || !target || !target.channelId) return;
+      if (options.reset) resetPollBackoff();
       var ids = state.tasks.filter(isRunning).map(taskId).filter(Boolean);
-      statusHost.classList.remove('active', 'error');
-      statusHost.textContent = ids.length ? '正在等待 ' + ids.length + ' 个生成任务' : '';
-      if (!ids.length || !jwt) return;
-      pollTimer = setTimeout(function () { poll(jwt, ids); }, 1800);
+      setPollStatus(ids.length ? '正在等待 ' + ids.length + ' 个生成任务' : '', false);
+      if (!ids.length) return;
+      if (!jwt) {
+        setPollStatus('生图登录状态尚未就绪，请点刷新重试', true);
+        return;
+      }
+      statusHost.classList.add('active');
+      var epoch = pollEpoch;
+      var delay = typeof options.delay === 'number' && isFinite(options.delay) ? options.delay : pollDelay;
+      pollTimer = setTimeout(function () {
+        pollTimer = 0;
+        poll(jwt, ids, epoch);
+      }, delay);
     }
 
-    function poll(jwt, ids) {
-      if (disposed || pollInFlight) return;
+    function poll(jwt, ids, epoch) {
+      if (!isTaskPollingActive() || epoch !== pollEpoch) return;
+      if (pollInFlight) {
+        resumeTasks(jwt, { delay: 1800 });
+        return;
+      }
       pollInFlight = true;
-      global.Api.canvasTaskStatus(jwt, ids, target && target.channelId,
-        target && target.channelMode).then(function (tasks) {
-        if (disposed) return;
+      withTimeout(Promise.resolve().then(function () {
+        return global.Api.canvasTaskStatus(jwt, ids, target && target.channelId,
+          target && target.channelMode);
+      }), POLL_REQUEST_TIMEOUT).then(function (tasks) {
+        if (disposed || epoch !== pollEpoch || !isTaskPollingActive()) return;
         var values = arrOf(tasks);
         values.forEach(updateTask);
+        var now = Date.now();
+        var progressed = updatePollWatches(values, now);
+        var expired = expireStalledTasks(now);
         var pending = state.tasks.filter(isRunning).length;
         paintHistory();
-        if (pending) statusHost.textContent = '正在等待 ' + pending + ' 个生成任务';
-        else {
-          statusHost.textContent = '';
-          statusHost.classList.remove('active');
+        if (expired && !pending) {
+          setPollStatus('任务刷新等待超时，已停止自动刷新，请点刷新继续查询', true);
+          return;
+        }
+        if (expired) {
+          setPollStatus(expired + ' 个任务刷新超时；正在继续等待 ' + pending + ' 个任务', true);
+          growPollBackoff();
+          resumeTasks(jwt, { delay: pollDelay });
+        } else if (pending) {
+          if (progressed) resetPollBackoff();
+          else growPollBackoff();
+          setPollStatus('正在等待 ' + pending + ' 个生成任务', false);
+          resumeTasks(jwt, { delay: pollDelay });
+        } else {
+          resetPollBackoff();
           U.haptic();
           if (values.some(function (task) { return isComplete(task) && !imageUrls(task).length; })) {
-            statusHost.textContent = '正在同步生成结果';
+            setPollStatus('正在同步生成结果', false);
             loadHistory(jwt);
+          } else {
+            setPollStatus('', false);
           }
         }
-        saveLocalTasks(loadLocalTasks());
-        if (pending) resumeTasks(jwt);
       }).catch(function (error) {
-        if (disposed) return;
-        if (error.status === 401 || error.code === 'CANVAS_AUTH') {
-          global.App.canvasSession(true).then(function (fresh) { resumeTasks(fresh); });
-        } else {
-          statusHost.textContent = '进度刷新稍后重试';
-          statusHost.classList.add('error');
-          pollTimer = setTimeout(function () { poll(jwt, ids); }, 5000);
+        if (disposed || epoch !== pollEpoch || !isTaskPollingActive()) return;
+        if (isAuthError(error)) {
+          return Promise.resolve().then(function () {
+            return global.App.canvasSession(true);
+          }).then(function (fresh) {
+            if (disposed || epoch !== pollEpoch || !isTaskPollingActive()) return;
+            if (!fresh) throw { status: 401, code: 'CANVAS_AUTH', message: '登录状态刷新失败' };
+            state.auth = 'ready';
+            state.error = '';
+            resetPollBackoff();
+            resumeTasks(fresh, { reset: true });
+          }).catch(function (authError) {
+            if (disposed || epoch !== pollEpoch) return;
+            markTaskAuthError(authError);
+          });
         }
+        growPollBackoff();
+        var expired = expireStalledTasks(Date.now());
+        paintHistory();
+        if (expired && !state.tasks.some(isRunning)) {
+          setPollStatus('任务刷新等待超时，已停止自动刷新，请点刷新继续查询', true);
+          return;
+        }
+        setPollStatus('进度刷新失败，' + Math.round(pollDelay / 1000) + ' 秒后自动重试', true);
+        if (state.tasks.some(isRunning)) resumeTasks(jwt, { delay: pollDelay });
       }).then(function () {
         pollInFlight = false;
       });
     }
 
-    function syncTaskHistory() {
+    function syncTaskHistory(force) {
       if (disposed || !global.Api.AUTH.isLogged() || !target || !target.channelId) return Promise.resolve();
-      return App.canvasSession().then(function (jwt) {
+      return Promise.resolve().then(function () {
+        return App.canvasSession(!!force);
+      }).then(function (jwt) {
         if (disposed) return;
+        if (!jwt) throw { status: 401, code: 'CANVAS_AUTH', message: '登录状态刷新失败' };
         return loadHistory(jwt);
+      }).catch(function (error) {
+        if (disposed) return;
+        if (isAuthError(error)) {
+          markTaskAuthError(error);
+          return;
+        }
+        growPollBackoff();
+        setPollStatus('生图记录同步失败，' + Math.round(pollDelay / 1000) + ' 秒后自动重试', true);
+        if (isTaskPollingActive() && state.tasks.some(isRunning)) {
+          clearPollTimer();
+          var epoch = pollEpoch;
+          pollTimer = setTimeout(function () {
+            pollTimer = 0;
+            if (epoch === pollEpoch && isTaskPollingActive()) syncTaskHistory(false);
+          }, pollDelay);
+        }
       });
+    }
+
+    function syncVisibleOnce() {
+      if (!isTaskPollingActive() || !started || state.auth !== 'ready') return;
+      if (visibleSyncInFlight) return;
+      visibleSyncInFlight = true;
+      cancelTaskPolling();
+      resumePollClock();
+      syncTaskHistory(false).then(function () {
+        visibleSyncInFlight = false;
+      }, function () {
+        visibleSyncInFlight = false;
+      });
+    }
+
+    function recoverTaskPolling() {
+      if (disposed) return Promise.resolve();
+      if (!global.Api.AUTH.isLogged()) {
+        paint();
+        return Promise.resolve();
+      }
+      if (state.auth === 'error') {
+        bootstrap(true);
+        return Promise.resolve();
+      }
+      cancelTaskPolling();
+      resetPollBackoff();
+      pollWatches = Object.create(null);
+      return syncTaskHistory(true);
     }
 
     function loadAccountScope(jwt) {
@@ -1303,10 +1637,10 @@
         var failed = results.filter(function (result) { return result && result.error; });
         if (success.length) {
           success.forEach(function (task) { updateTask(task); });
-          paintHistory();
           U.haptic();
           statusHost.textContent = success.length + ' 个任务已提交';
         }
+        paintHistory();
         if (failed.length) {
           submitError.hidden = false;
           submitError.textContent = failed.length + ' 个任务提交失败：' + errorMessage(failed[0].error);
@@ -1314,7 +1648,7 @@
         }
         updateComposer();
         if (success.length && success.some(isRunning)) {
-          resumeTasks(App.__canvasJwt);
+          resumeTasks(App.__canvasJwt, { reset: true });
         }
         if (success.some(isComplete) && global.Api.AUTH.isLogged()) {
           App.canvasSession().then(function (fresh) { loadHistory(fresh); }).catch(function () {});
@@ -1367,6 +1701,7 @@
         }).catch(function (error) {
           var failed = Object.assign({}, taskBase, { status: 'failed', error: errorMessage(error) });
           updateTask(failed);
+          paintHistory();
           throw error;
         });
       }
@@ -1382,6 +1717,7 @@
       }).catch(function (error) {
         var failed = Object.assign({}, taskBase, { status: 'failed', error: errorMessage(error) });
         updateTask(failed);
+        paintHistory();
         throw error;
       });
     }
@@ -1435,7 +1771,9 @@
     }
 
     function clearTaskScope() {
-      clearTimeout(pollTimer);
+      cancelTaskPolling();
+      pollWatches = Object.create(null);
+      pollingPausedAt = 0;
       state.tasks = [];
       state.history = 'loading';
       paintHistory();
@@ -1450,6 +1788,7 @@
       state.error = '';
       target = null;
       model = '';
+      setPollStatus('', false);
       paint();
       Promise.all([global.Api.canvasConfig(),
         C.plazaModels ? global.Api.plaza().catch(function () { return null; }) : Promise.resolve(null)])
@@ -1524,11 +1863,11 @@
     page.appendChild(submitError);
     page.appendChild(h('div', { class: 'image-status-line' }, statusHost,
       h('button', { type: 'button', class: 'image-refresh', 'aria-label': '刷新生图记录',
-        onclick: function () { syncTaskHistory().catch(function () {}); } },
+        onclick: function () { recoverTaskPolling().catch(function () {}); } },
         h('span', { html: U.ic('refresh', 15) }), '刷新')));
     page.appendChild(h('section', { class: 'image-section' },
       h('div', { class: 'image-section-head' }, h('h2', null, '最近生成'),
-        h('small', null, '任务会自动刷新')),
+        historyHint),
       historyHost));
     page.appendChild(h('section', { class: 'image-section image-inspiration-section' },
       h('div', { class: 'image-section-head' }, h('h2', null, '提示词灵感'), h('button', {
@@ -1537,6 +1876,8 @@
       examplesHost));
 
     page.addEventListener('pp:page-activate', function () {
+      pageActive = true;
+      if (!isDocumentHidden()) resumePollClock();
       if (!started) {
         started = true;
         bootstrap(false);
@@ -1547,16 +1888,33 @@
         paint();
         return;
       }
-      if (state.auth === 'ready') syncTaskHistory().catch(function () {});
+      if (state.auth === 'ready') syncVisibleOnce();
       else if (state.auth === 'guest' || state.auth === 'error') bootstrap(false);
     });
     page.addEventListener('pp:page-dispose', function () {
+      pageActive = false;
       disposed = true;
-      clearTimeout(pollTimer);
+      pauseTaskPolling();
+      if (global.document) {
+        global.document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
     });
     page.addEventListener('pp:page-deactivate', function () {
-      clearTimeout(pollTimer);
+      pageActive = false;
+      pauseTaskPolling();
     });
+
+    function handleVisibilityChange() {
+      if (isDocumentHidden()) {
+        pauseTaskPolling();
+      } else if (pageActive) {
+        resumePollClock();
+        syncVisibleOnce();
+      }
+    }
+    if (global.document) {
+      global.document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
 
     paint();
     return page;

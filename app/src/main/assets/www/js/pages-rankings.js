@@ -97,13 +97,15 @@
     return 'rankings_cache_v1:' + period + (period === 'rt' ? ':' + step : '');
   }
 
-  function validRankingData(data) {
-    return !!(data && Array.isArray(data.labels) && data.summary);
+  function isRankingData(data) {
+    return !!(data && typeof data === 'object' &&
+      Array.isArray(data.labels) &&
+      data.summary && typeof data.summary === 'object' && !Array.isArray(data.summary));
   }
 
   function readCachedEntry(period, step) {
     var entry = U.store.get(cacheKey(period, step), null);
-    if (!entry || !Number.isFinite(Number(entry.at)) || !validRankingData(entry.data)) return null;
+    if (!entry || !Number.isFinite(Number(entry.at)) || !isRankingData(entry.data)) return null;
     return entry;
   }
 
@@ -119,7 +121,7 @@
   }
 
   function writeCachedRanking(period, step, data) {
-    if (!validRankingData(data)) return;
+    if (!isRankingData(data)) return;
     var previous = readCachedEntry(period, step);
     if (previous && generatedStamp(previous.data) > generatedStamp(data)) return;
     U.store.set(cacheKey(period, step), { at: Date.now(), data: data });
@@ -144,10 +146,12 @@
     var live = Api.rankingsCached(period, step) || Api.rankings(period, step);
     prefetchTask = Promise.allSettled([
       live.then(function (value) {
+        if (!isRankingData(value)) throw new Error('实时排行数据格式不完整');
         writeCachedRanking(period, step, value);
         return value;
       }),
       Api.rankingsSnapshot(period).then(function (value) {
+        if (!isRankingData(value)) throw new Error('排行快照格式不完整');
         writeCachedRanking(period, step, value);
         return value;
       })
@@ -786,6 +790,12 @@
           if (liveDone) finish();
           return;
         }
+        if (!isRankingData(result)) {
+          snapshotDone = true;
+          snapshotOk = false;
+          if (liveDone) finish();
+          return;
+        }
         snapshotDone = true;
         snapshotOk = true;
         data = result;
@@ -818,6 +828,12 @@
       var liveRequest = Api.rankings(requestedPeriod, requestedStep);
       liveRequest.then(function (result) {
         liveDone = true;
+        if (!isRankingData(result)) {
+          liveOk = false;
+          startSnapshot();
+          finish();
+          return;
+        }
         liveOk = true;
         if (!valid()) return finish();
         data = rankingResult(result, requestedPeriod, requestedStep, 'live');

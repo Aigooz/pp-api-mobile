@@ -9,9 +9,9 @@ const response = (status, data, message) => ({
 });
 
 function fixture({ mode = 'sync', initial = '' } = {}) {
-  const state = { stored: initial, login: 'ok', refresh: 'ok', logins: 0, refreshes: 0, serial: 0, events: [], headers: [], tokens: new Set(), holdLogin: null, holdRefresh: null, holdPassword: null };
+  const state = { stored: initial, failWrite: false, logout: 'ok', login: 'ok', refresh: 'ok', logins: 0, refreshes: 0, serial: 0, events: [], headers: [], tokens: new Set(), holdLogin: null, holdRefresh: null, holdPassword: null };
   const sandbox = {
-    Promise, setTimeout, clearTimeout, Uint8Array, TextDecoder,
+    Promise, setTimeout, clearTimeout, AbortController, Uint8Array, TextDecoder,
     location: { hostname: 'app.test' },
     U: { store: { get: (_, fallback) => fallback, set() {}, del() {} } },
     CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
@@ -45,7 +45,13 @@ function fixture({ mode = 'sync', initial = '' } = {}) {
         if (state.refresh !== 'rejected-token') state.tokens.add(access);
         return response(200, { access_token: access, refresh_token: body.refresh_token });
       }
-      if (path === '/api/v1/auth/logout') return response(200, {});
+      if (path === '/api/v1/auth/logout') {
+        if (state.logout === 'network') throw new TypeError('Failed to fetch');
+        if (state.logout === 'server') return response(503, null, 'temporary failure');
+        return response(200, {});
+      }
+      if (path === '/api/v1/broken-json') return { status: 200, text: async () => '<html>broken</html>' };
+      if (path === '/api/v1/server-success') return response(503, { accepted: true });
       if (path === '/api/v1/user/password') {
         if (state.holdPassword) await state.holdPassword;
         return response(200, {});
@@ -59,8 +65,19 @@ function fixture({ mode = 'sync', initial = '' } = {}) {
     secureMode: () => mode,
     secureGet: () => state.stored,
     secureSet: mode === 'async' ? (id, value) => {
-      setTimeout(() => { state.stored = value; sandbox.__nativeSecure(id, true); }, 2);
-    } : value => { state.stored = value; return true; }
+      setTimeout(() => {
+        if (state.failWrite) {
+          sandbox.__nativeSecure(id, false);
+          return;
+        }
+        state.stored = value;
+        sandbox.__nativeSecure(id, true);
+      }, 2);
+    } : value => {
+      if (state.failWrite) return false;
+      state.stored = value;
+      return true;
+    }
   };
   sandbox.window = sandbox;
   vm.runInContext(source, vm.createContext(sandbox));
@@ -173,10 +190,100 @@ for (const failure of ['2fa', 'challenge', 'invalid']) {
   assert.equal(state.stored.includes(passwords.a), false);
   await api.base('/protected').catch(() => {}); assert.equal(state.logins, 1);
 }
+for (const mode of ['sync', 'async']) {
+  const { api, state } = fixture({ mode });
+  await signIn(api);
+  const before = state.stored;
+  state.failWrite = true;
+  state.logout = 'network';
+  const failed = await api.logout();
+  assert.deepEqual({ saved: failed.saved, loggedOut: failed.loggedOut, remote: failed.remote },
+    { saved: false, loggedOut: false, remote: 'unconfirmed' });
+  assert.equal(api.AUTH.isLogged(), true);
+  assert.equal(api.AUTH.currentId(), 'email:a@example.test');
+  assert.equal(state.stored, before);
+
+  state.failWrite = false;
+  const remoteFailure = await api.logout();
+  assert.equal(remoteFailure.saved, true);
+  assert.equal(remoteFailure.loggedOut, true);
+  assert.equal(remoteFailure.remote, 'unconfirmed');
+  assert.equal(api.AUTH.isLogged(), false);
+  assert.equal(fixture({ mode, initial: state.stored }).api.AUTH.isLogged(), false);
+
+  await signIn(api);
+  state.logout = 'ok';
+  const remoteSuccess = await api.logout();
+  assert.equal(remoteSuccess.remote, 'confirmed');
+  assert.equal(remoteSuccess.saved, true);
+}
+for (const mode of ['sync', 'async']) {
+  const { api, state } = fixture({ mode });
+  await signIn(api, 'a');
+  await signIn(api, 'b');
+  state.failWrite = true;
+  assert.equal(await api.AUTH.remove('email:a@example.test'), false);
+  assert.equal(api.AUTH.accounts().length, 2);
+  assert.equal(api.AUTH.currentId(), 'email:b@example.test');
+  state.failWrite = false;
+  assert.equal(await api.AUTH.remove('email:a@example.test'), true);
+  assert.equal(api.AUTH.accounts().length, 1);
+  assert.equal(fixture({ mode, initial: state.stored }).api.AUTH.accounts().length, 1);
+}
+for (const mode of ['sync', 'async']) {
+  const { api, state } = fixture({ mode });
+  await signIn(api, 'a');
+  state.failWrite = true;
+  const stored = state.stored;
+  assert.equal(await api.AUTH.forgetPassword('a@example.test'), false);
+  assert.equal(api.AUTH.isLogged(), true);
+  assert.equal(api.AUTH.remembered('a@example.test').password, passwords.a);
+  assert.equal(state.stored, stored);
+
+  state.failWrite = false;
+  assert.equal(await api.AUTH.forgetPassword('a@example.test'), true);
+  assert.equal(api.AUTH.isLogged(), false);
+  assert.equal(api.AUTH.remembered('a@example.test').enabled, false);
+  const reloaded = fixture({ mode, initial: state.stored });
+  assert.equal(reloaded.api.AUTH.isLogged(), false);
+  assert.equal(reloaded.api.AUTH.remembered('a@example.test').enabled, false);
+}
 {
   const { api } = fixture({ mode: 'none' });
   await signIn(api);
   assert.equal(api.AUTH.remembered('a@example.test').enabled, false);
+}
+{
+  const { api } = fixture();
+  await assert.rejects(api.base('/broken-json'), error => error.code === 'BAD_JSON');
+  await assert.rejects(api.base('/server-success'), error => error.status === 503);
+}
+{
+  const transport = { abortedId: '', requestId: '' };
+  const sandbox = {
+    Promise, setTimeout, clearTimeout, AbortController, Uint8Array, TextDecoder, atob, btoa,
+    location: { hostname: 'app.test' },
+    U: { store: { get: (_, fallback) => fallback, set() {}, del() {} } },
+    CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
+    dispatchEvent: () => {}
+  };
+  sandbox.Native = {
+    http: (id, method, url, headers, body, ...rest) => { transport.requestId = id; },
+    abort: id => { transport.abortedId = id; }
+  };
+  sandbox.window = sandbox;
+  vm.runInContext(source, vm.createContext(sandbox));
+  const controller = new AbortController();
+  const pending = sandbox.Api.chatOnce('key', { model: 'abort-test' }, { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, error => error.code === 'ABORTED');
+  assert.equal(transport.abortedId, transport.requestId);
+
+  sandbox.Native.http = (id, method, url, headers, body) => {
+    sandbox.__nativeHttp(id, 200, btoa(JSON.stringify({ choices: [{ message: { content: 'legacy' } }] })), '{}');
+  };
+  const legacy = await sandbox.Api.chatOnce('key', { model: 'legacy-test' });
+  assert.equal(legacy.choices[0].message.content, 'legacy');
 }
 {
   const { api, state } = fixture();

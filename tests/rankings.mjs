@@ -14,6 +14,8 @@ let empty = false;
 let fail = false;
 let delay = 0;
 let snapshotFailures = false;
+let snapshotInvalid = false;
+let liveInvalid = false;
 page.on('pageerror', error => errors.push(error.message));
 const ok = data => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
 
@@ -58,6 +60,7 @@ await page.route('**/__proxy/**', async route => {
   if (path === '/rankings.html') {
     const snapshots = { today: dataFor('today'), week: dataFor('week'), month: dataFor('month'), year: dataFor('year'), rt: dataFor('rt', '1m') };
     if (snapshotFailures) return route.fulfill({ status: 200, contentType: 'text/html', body: '<html></html>' });
+    if (snapshotInvalid) Object.keys(snapshots).forEach(periodName => { snapshots[periodName] = {}; });
     return route.fulfill({ status: 200, contentType: 'text/html',
       body: '<html><script>const DATA = ' + JSON.stringify(snapshots) + ';</script></html>' });
   }
@@ -67,6 +70,7 @@ await page.route('**/__proxy/**', async route => {
     requests.push({ period, step });
     if (delay) await new Promise(resolve => setTimeout(resolve, delay));
     if (fail) return route.fulfill({ status: 503, contentType: 'application/json', body: '{}' });
+    if (liveInvalid) return route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
     const result = dataFor(period, step);
     result.summary.tokens = currentVisibleTokenTotal || result.summary.tokens;
     result.total = result.summary.tokens;
@@ -227,6 +231,40 @@ try {
   await page.getByText('平台数据加载失败').waitFor();
   fail = false;
   snapshotFailures = false;
+  await page.getByRole('button', { name: '重试', exact: true }).click();
+  await page.getByText('请求数', { exact: true }).waitFor();
+
+  liveInvalid = true;
+  await page.evaluate(() => {
+    Object.keys(localStorage)
+      .filter(key => key.indexOf('pp_api_rankings_cache_v1:') === 0)
+      .forEach(key => localStorage.removeItem(key));
+    Api.clearCache();
+    App.invalidatePages();
+    App.go('#/rankings', true);
+  });
+  await page.locator('.rankings-page').waitFor();
+  await page.waitForFunction(() => document.querySelector('.rankings-state').textContent === '站点快照');
+  assert.notEqual(await page.locator('.rankings-state').innerText(), '实时',
+    'malformed live payloads must not be labeled as realtime data');
+  liveInvalid = false;
+  await page.getByRole('button', { name: '刷新平台数据' }).click();
+  await page.waitForFunction(() => document.querySelector('.rankings-state').textContent === '实时');
+
+  snapshotInvalid = true;
+  fail = true;
+  await page.evaluate(() => {
+    Object.keys(localStorage)
+      .filter(key => key.indexOf('pp_api_rankings_cache_v1:') === 0)
+      .forEach(key => localStorage.removeItem(key));
+    Api.clearCache();
+    App.invalidatePages();
+    App.go('#/rankings', true);
+  });
+  await page.locator('.rankings-page').waitFor();
+  await page.getByText('平台数据加载失败').waitFor();
+  snapshotInvalid = false;
+  fail = false;
   await page.getByRole('button', { name: '重试', exact: true }).click();
   await page.getByText('请求数', { exact: true }).waitFor();
 

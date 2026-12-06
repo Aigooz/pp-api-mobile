@@ -159,6 +159,57 @@ try {
   } finally {
     await iosNativeContext.close();
   }
+  const timeoutContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    await timeoutContext.addInitScript(() => {
+      window.__PP_UPDATE_CHECK_TIMEOUT_MS = 1000;
+      window.timeoutUpdateCalls = [];
+      window.Native = {
+        device: () => JSON.stringify({ app: '1.0.0', platform: 'android' }),
+        updateCheck: manual => { window.timeoutUpdateCalls.push(manual); },
+        updateDownload: () => {},
+        updateInstall: () => {},
+        updateResume: () => {},
+        updateProgress: () => JSON.stringify({ state: 'idle' }),
+        updateCancel: () => {},
+        updateNotificationState: () => 'disabled'
+      };
+    });
+    const timeoutPage = await timeoutContext.newPage();
+    await timeoutPage.route('**/__proxy/**', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data: { groups: [] } }) }));
+    await timeoutPage.goto(base + '/#/updates');
+    await timeoutPage.getByText('正在检查更新…').waitFor();
+    await timeoutPage.getByText('检查更新超时，请重试').waitFor();
+    await timeoutPage.getByRole('button', { name: '重新检查' }).click();
+    assert.deepEqual(await timeoutPage.evaluate(() => timeoutUpdateCalls), [false, true]);
+
+    // A late callback for check 1 must not replace check 2.
+    await timeoutPage.evaluate(() => __nativeUpdate('available', JSON.stringify({
+      version: '9.9.9', check_id: 1
+    })));
+    assert.equal(await timeoutPage.getByText('正在检查更新…').count(), 1);
+    await timeoutPage.evaluate(() => __nativeUpdate('available', JSON.stringify({
+      version: '2.0.0', check_id: 2
+    })));
+    await timeoutPage.getByText('发现新版本 2.0.0', { exact: true }).waitFor();
+
+    // ready cannot bypass available -> downloading.
+    await timeoutPage.evaluate(() => __nativeUpdate('ready', JSON.stringify({
+      version: '2.0.0', check_id: 2
+    })));
+    assert.equal(await timeoutPage.getByRole('button', { name: '安装更新' }).count(), 0);
+    await timeoutPage.getByRole('button', { name: '下载更新' }).click();
+    await timeoutPage.evaluate(() => __nativeUpdate('downloading', JSON.stringify({
+      version: '2.0.0', check_id: 2
+    })));
+    await timeoutPage.getByText('正在下载新版本').waitFor();
+    await timeoutPage.evaluate(() => __nativeUpdate('ready', JSON.stringify({
+      version: '2.0.0', check_id: 2
+    })));
+    await timeoutPage.getByRole('button', { name: '安装更新' }).waitFor();
+  } finally {
+    await timeoutContext.close();
+  }
   console.log('Updates: automatic check, prompt, download, install, failure and guest entry passed');
 } finally {
   await context.close();

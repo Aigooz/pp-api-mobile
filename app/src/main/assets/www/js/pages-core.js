@@ -25,7 +25,7 @@
   }
 
   function listItem(icon, title, sub, tail, onClick) {
-    return h('div', { class: 'list-item', onclick: onClick },
+    return h('button', { type: 'button', class: 'list-item list-item-button', onclick: onClick },
       icon ? h('span', { class: 'li-icon', html: U.ic(icon, 17) }) : null,
       h('div', { class: 'li-body' },
         h('div', { class: 'li-title' }, title),
@@ -67,6 +67,23 @@
       if (obj && obj[k] !== undefined && obj[k] !== null && obj[k] !== '') return obj[k];
     }
     return undefined;
+  }
+
+  function announcementId(item) {
+    if (!item || typeof item !== 'object') return '';
+    var id = item.id;
+    return id === undefined || id === null || id === '' ? '' : String(id);
+  }
+
+  function announcementRoute(item) {
+    var id = announcementId(item);
+    return id ? '#/announcements/' + encodeURIComponent(id) : '#/announcements';
+  }
+
+  function announcementParam(id) {
+    var raw = id === undefined || id === null ? '' : String(id);
+    if (!raw) return '';
+    try { return decodeURIComponent(raw); } catch (e) { return raw; }
   }
 
   // ---------------- home ----------------
@@ -154,7 +171,7 @@
       }
       var first = items[0];
       annHost.appendChild(section('平台公告', '全部', function () { App.go('#/announcements'); },
-        card([h('div', { class: 'list-item', style: { alignItems: 'flex-start' }, onclick: function () { App.go('#/announcements/' + (first.id || 0)); } },
+        card([h('div', { class: 'list-item', style: { alignItems: 'flex-start' }, onclick: function () { App.go(announcementRoute(first)); } },
           h('span', { class: 'li-icon', html: U.ic('bell', 17) }),
           h('div', { class: 'li-body' },
             h('div', { class: 'li-title' }, pick(first, 'title', 'name') || '公告'),
@@ -847,8 +864,9 @@
         page.dataset.announcementVersion = String(currentVersion);
         var next = h('div', { class: 'page' });
         var items = arrOf(list);
-        if (id) {
-          var item = items.filter(function (a) { return String(a.id) === String(id); })[0] || items[0];
+        var targetId = announcementParam(id);
+        if (targetId) {
+          var item = items.filter(function (a) { return announcementId(a) === targetId; })[0];
           if (item) {
             next.appendChild(h('div', { class: 'card pad' },
               h('h2', { style: { margin: '0 0 4px', fontSize: '18px' } }, pick(item, 'title', 'name') || '公告'),
@@ -863,7 +881,7 @@
         } else {
           items.forEach(function (a) {
             next.appendChild(h('div', { class: 'card', style: { marginBottom: '10px' } },
-              h('div', { class: 'list-item', onclick: function () { App.go('#/announcements/' + (a.id || 0)); } },
+              h('div', { class: 'list-item', onclick: function () { App.go(announcementRoute(a)); } },
                 h('span', { class: 'li-icon', html: U.ic('bell', 17) }),
                 h('div', { class: 'li-body' },
                   h('div', { class: 'li-title' }, pick(a, 'title', 'name') || '公告'),
@@ -894,9 +912,16 @@
     });
     page.addEventListener('pp:page-deactivate', function () { clearTimeout(timer); });
     page.addEventListener('pp:page-refresh', function () { load(true).finally(schedule); });
+    function visibilityChange() {
+      clearTimeout(timer);
+      if (document.hidden || !page.isConnected || !App.isPageActive(page)) return;
+      load(true).finally(schedule);
+    }
+    document.addEventListener('visibilitychange', visibilityChange);
     page.addEventListener('pp:page-dispose', function () {
       clearTimeout(timer);
       version++;
+      document.removeEventListener('visibilitychange', visibilityChange);
     });
     load();
     return page;

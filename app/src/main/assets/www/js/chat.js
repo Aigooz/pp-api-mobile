@@ -209,7 +209,10 @@
     var modelScopeKey = null;
     var modelReadyScope = null;
     var modelLoadingScope = null;
+    var modelErrorScope = null;
+    var modelErrorText = '';
     var modelPreference = session.model || '';
+    var markdownCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
     var modelPicker = null;
     var plazaLimitSource = null;
     var plazaLimits = {};
@@ -217,9 +220,12 @@
     var runSeq = 0;
     var currentRun = null;
     var currentController = null;
+    var streamTokenState = null;
     var testOverlay = null;
     var paintTestDialog = null;
     var storageWarningShown = false;
+    var recoveryWarningShown = false;
+    var sessionTrimShown = false;
 
     function isCurrent() {
       return !disposed && Api.AUTH.matches(authContext) && Api.AUTH.currentId() === accountId;
@@ -239,7 +245,7 @@
       saveTimer = global.setTimeout(function () {
         saveTimer = 0;
         if (!disposed) saveNow();
-      }, delay || 240);
+      }, delay || 900);
     }
 
     function abortGeneration(markStopped) {
@@ -249,6 +255,7 @@
         try { currentController.abort(); } catch (e) {}
         currentController = null;
       }
+      streamTokenState = null;
       if (!streaming) return;
       streaming = false;
       setBusy(false);
@@ -260,12 +267,15 @@
         message.pending = false;
         message.stopped = !!markStopped;
         message.finishedAt = Date.now();
+        message.pendingSince = 0;
+        message.recovery = 'manual-only';
         if (!message.content && !message.image && !message.error) {
           message.content = markStopped ? '（已停止生成）' : '（连接已断开）';
         }
       }
       saveNow();
-      paint();
+      if (node) paintMessage(node);
+      else paint();
     }
 
     activeChat = function () {
@@ -282,7 +292,11 @@
       global.removeEventListener('pp:keys-changed', onKeysChanged);
       global.removeEventListener('pp:plaza-updated', onPlazaUpdated);
       global.removeEventListener('pp:chat-storage-warning', onStorageWarning);
+      global.removeEventListener('pp:chat-storage-recovery-loaded', onStorageRecoveryLoaded);
+      global.removeEventListener('pp:chat-sessions-trimmed', onSessionsTrimmed);
       global.removeEventListener('pp:chat-test-updated', onTestUpdated);
+      global.removeEventListener('pagehide', onPageHide);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
       disposed = true;
     };
 
@@ -344,10 +358,15 @@
 
     function setChatModel(name, persist) {
       name = String(name || '');
+      if (streaming && name !== session.model) {
+        global.S.chatModel = session.model;
+        return false;
+      }
       session.model = name;
       global.S.chatModel = name;
       if (persist !== false) saveNow();
       paintModelInfo();
+      return true;
     }
 
     function closeModelPicker() {
@@ -360,11 +379,8 @@
       var scope = scopeKeyFor(key);
       if (scope === modelScopeKey) {
         if (streaming) abortGeneration(false);
-        if (modelReadyScope !== scope || modelLoadingScope !== scope || modelList.length) {
-          modelReadyScope = null;
-          modelLoadingScope = scope;
-          modelList = [];
-        }
+        modelErrorScope = null;
+        modelErrorText = '';
         closeModelPicker();
         paintModelInfo();
         return false;
@@ -374,11 +390,12 @@
       modelScopeKey = scope;
       modelReadyScope = null;
       modelLoadingScope = scope;
+      modelErrorScope = null;
+      modelErrorText = '';
       modelList = [];
       modelLimits = {};
       modelLimitsKey = scope;
       closeModelPicker();
-      setChatModel('', true);
       return true;
     }
 
@@ -414,8 +431,12 @@
         U.toast('该模型不在当前令牌的可用范围内', 'err');
         return false;
       }
+      if (!setChatModel(request, true)) {
+        modelPreference = session.model;
+        U.toast('正在生成，请先停止后再切换模型');
+        return false;
+      }
       modelPreference = request;
-      setChatModel(request, true);
       return true;
     }
 
@@ -670,6 +691,13 @@
     }
 
     function paintEstimate() {
+      if (streamTokenState) {
+        var draft = input.value.trim();
+        var total = streamTokenState.base + streamTokenState.content + streamTokenState.reasoning + 4 +
+          (draft ? estimateText(draft) + 4 : 0);
+        tokenButton.textContent = 'Token 估算 · ' + U.num(total);
+        return;
+      }
       var value = estimate();
       tokenButton.textContent = 'Token 估算 · ' + U.num(value.total);
     }
@@ -700,10 +728,18 @@
       var key = activeKey();
       var scope = scopeKeyFor(key);
       var state = modelsReady() ? 'ready' :
-        modelLoadingScope === scope ? 'loading' : !key ? 'no-key' : 'empty';
-      modelChip.firstChild.textContent = session.model ||
-        (modelLoadingScope === scope ? '正在读取模型…' : !key ? '无可用令牌' : '无可用文本模型');
+        modelLoadingScope === scope ? 'loading' :
+          modelErrorScope === scope ? (session.model && modelList.indexOf(session.model) >= 0 ? 'ready' : 'retry') :
+            !key ? 'no-key' : 'empty';
+      modelChip.firstChild.textContent =
+        modelLoadingScope === scope ? '正在读取模型…' :
+          session.model ||
+            (modelErrorScope === scope ? '模型读取失败' :
+              !key ? '无可用令牌' : '无可用文本模型');
       modelChip.setAttribute('data-model-state', state);
+      modelChip.title = modelErrorScope === scope ?
+        (modelErrorText ? '模型列表刷新失败：' + modelErrorText + '；点击重试' : '模型列表刷新失败，点击重试') :
+        '选择模型';
       paintInfo();
     }
 
@@ -750,13 +786,13 @@
       if (message.reasoning) {
         var reasoning = h('details', { class: 'chat-reasoning' },
           h('summary', null, '思考过程'),
-          h('div', { class: 'markdown-body reasoning-body', html: md(message.reasoning) }));
+          h('div', { class: 'markdown-body reasoning-body', html: renderedMarkdown(message, 'reasoning', message.reasoning) }));
         body.appendChild(reasoning);
       }
       if (message.content) {
         body.appendChild(message.role === 'user' ?
           h('div', { class: 'bubble-text user-text' }, message.content) :
-          h('div', { class: 'bubble-text markdown-body', html: md(message.content) }));
+          h('div', { class: 'bubble-text markdown-body', html: renderedMarkdown(message, 'content', message.content) }));
       }
       if (message.image) {
         var image = h('img', { class: 'gen', alt: '生成图片', src: message.image });
@@ -778,6 +814,17 @@
         body.appendChild(h('span', { class: 'typing', 'aria-label': '正在生成' }, h('i'), h('i'), h('i')));
       }
       if (!body.children.length) body.appendChild(h('span', { class: 'tiny muted' }, '（无内容）'));
+    }
+
+    function renderedMarkdown(message, field, text) {
+      var source = String(text || '');
+      if (!markdownCache) return md(source);
+      var entry = markdownCache.get(message) || {};
+      if (entry[field] && entry[field].text === source) return entry[field].html;
+      var html = md(source);
+      entry[field] = { text: source, html: html };
+      markdownCache.set(message, entry);
+      return html;
     }
 
     function messageMeta(message) {
@@ -961,6 +1008,39 @@
       paintInfo();
     }
 
+    function paintMessage(node) {
+      var message = Store.selected(node);
+      if (!message) {
+        paint();
+        return;
+      }
+      var rows = msgsHost.querySelectorAll('.bubble-row');
+      var oldRow = null;
+      var oldActions = null;
+      for (var i = 0; i < rows.length; i++) {
+        if (rows[i].getAttribute('data-node-id') === node.id) oldRow = rows[i];
+      }
+      var actions = msgsHost.querySelectorAll('.msg-actions');
+      for (var j = 0; j < actions.length; j++) {
+        if (actions[j].getAttribute('data-node-id') === node.id) oldActions = actions[j];
+      }
+      if (!oldRow) {
+        paint();
+        return;
+      }
+      var row = rowFor(node, message);
+      var switcher = candidateSwitcher(node, message);
+      if (switcher) row.querySelector('.bubble').appendChild(switcher);
+      var meta = messageMeta(message);
+      if (meta) row.querySelector('.bubble').appendChild(meta);
+      oldRow.parentNode.replaceChild(row, oldRow);
+      var nextActions = inlineActions(node, message);
+      if (oldActions && nextActions) oldActions.parentNode.replaceChild(nextActions, oldActions);
+      else if (oldActions) oldActions.parentNode.removeChild(oldActions);
+      else if (nextActions) row.parentNode.insertBefore(nextActions, row.nextSibling);
+      paintInfo();
+    }
+
     function saveDraft() {
       session.draft = input.value;
       if (draftTimer) clearTimeout(draftTimer);
@@ -1064,7 +1144,7 @@
       U.confirm('删除消息', '这会从当前对话中移除这条消息，相关回答也会一并移除。', '删除', true)
         .then(function (ok) {
           if (!ok || !isCurrent()) return;
-          Store.removeNode(session, node);
+          Store.removeNode(session, node, message);
           saveNow();
           paint();
           U.toast('已删除消息', 'ok');
@@ -1123,15 +1203,38 @@
 
     function setMessageContent(target, message, run) {
       if (!isCurrent() || !run || run.id !== currentRun || message.runId !== run.id) return;
-      target.innerHTML = '';
-      if (message.reasoning) {
-        target.appendChild(h('details', { class: 'chat-reasoning', open: '' },
-          h('summary', null, '思考过程'),
-          h('div', { class: 'markdown-body reasoning-body', html: md(message.reasoning) })));
+      var view = target.__chatStreamView;
+      if (!view || view.runId !== run.id) {
+        target.innerHTML = '';
+        var reasoningBody = h('div', { class: 'markdown-body reasoning-body', style: { whiteSpace: 'pre-wrap' } });
+        var reasoning = h('details', { class: 'chat-reasoning', open: '', hidden: true },
+          h('summary', null, '思考过程'), reasoningBody);
+        var content = h('div', { class: 'bubble-text markdown-body', hidden: true, style: { whiteSpace: 'pre-wrap' } });
+        var typing = h('span', { class: 'typing', 'aria-label': '正在生成' }, h('i'), h('i'), h('i'));
+        target.appendChild(reasoning);
+        target.appendChild(content);
+        target.appendChild(typing);
+        view = {
+          runId: run.id, reasoning: reasoning, reasoningBody: reasoningBody,
+          content: content, typing: typing, contentText: '', reasoningText: ''
+        };
+        target.__chatStreamView = view;
       }
-      target.appendChild(message.content ?
-        h('div', { class: 'bubble-text markdown-body', html: md(message.content) }) :
-        h('span', { class: 'typing', 'aria-label': '正在生成' }, h('i'), h('i'), h('i')));
+      function update(element, key, value) {
+        var previous = view[key] || '';
+        if (value === previous) return;
+        if (previous && value.indexOf(previous) === 0) {
+          element.appendChild(document.createTextNode(value.slice(previous.length)));
+        } else {
+          element.textContent = value;
+        }
+        view[key] = value;
+      }
+      update(view.reasoningBody, 'reasoningText', message.reasoning || '');
+      update(view.content, 'contentText', message.content || '');
+      view.reasoning.hidden = !message.reasoning;
+      view.content.hidden = !message.content;
+      view.typing.hidden = !!message.content;
     }
 
     function runCompletion(promptNode, forceNonStream, existingNode) {
@@ -1166,10 +1269,13 @@
       message.runId = run.id;
       message.createdAt = Date.now();
       message.finishedAt = 0;
+      message.pendingSince = Date.now();
+      message.recovery = '';
       saveNow();
       setBusy(true);
       paint();
       scrollToBottom(true);
+      streamTokenState = { base: estimate().context, content: 0, reasoning: 0 };
 
       var targetRow = document.querySelector('.bubble-row[data-message-id="' + message.id + '"] .bubble');
       var frame = 0;
@@ -1186,28 +1292,34 @@
         completed = true;
         message.pending = false;
         message.finishedAt = Date.now();
+        message.pendingSince = 0;
+        message.recovery = '';
         currentRun = null;
         currentController = null;
+        streamTokenState = null;
         setBusy(false);
         saveNow();
-        paint();
+        paintMessage(node);
         scrollToBottom();
       }
-      function fail(error, status, detail) {
+      function fail(error, status, detail, summary) {
         if (!stillCurrent()) return;
         completed = true;
         message.pending = false;
-        message.error = prettyErr(error);
+        message.error = summary || prettyErr(error);
         var detailText = String(error || '');
         if (/<svg\b|<html\b|data:image\/svg/i.test(detailText)) detailText = message.error;
         message.detail = (detail ? detail + '\n' : '') +
           (status ? 'HTTP ' + status + '\n' : '') + detailText.slice(0, 700);
         message.finishedAt = Date.now();
+        message.pendingSince = 0;
+        message.recovery = 'manual-only';
         currentRun = null;
         currentController = null;
+        streamTokenState = null;
         setBusy(false);
         saveNow();
-        paint();
+        paintMessage(node);
         U.toast('生成失败，可从消息菜单重试', 'err');
       }
       function paintStream() {
@@ -1228,22 +1340,43 @@
         var delta = choice.delta || choice.message || {};
         var content = typeof delta.content === 'string' ? delta.content : '';
         var reasoning = delta.reasoning_content || delta.reasoning || '';
-        if (content) message.content += content;
-        if (reasoning) message.reasoning += reasoning;
+        if (content) {
+          message.content += content;
+          if (streamTokenState) streamTokenState.content += estimateText(content);
+        }
+        if (reasoning) {
+          message.reasoning += reasoning;
+          if (streamTokenState) streamTokenState.reasoning += estimateText(reasoning);
+        }
         if (choice.finish_reason) message.finishReason = choice.finish_reason;
         message.usage = mergeUsage(message.usage, extractUsage(data));
-        if ((content || reasoning) && !frame) frame = global.setTimeout(paintStream, 48);
+        if (content || reasoning) saveSoon();
+        if ((content || reasoning) && !frame) frame = global.setTimeout(paintStream, 160);
       }
 
       function nonStream(reason) {
         if (!stillCurrent() || fallbackStarted) return;
+        if (message.content || message.reasoning || message.image) {
+          fail(reason || '流式请求中断，已保留部分内容', 0, '未自动重试，避免重复计费');
+          return;
+        }
         fallbackStarted = true;
         if (currentController) {
           try { currentController.abort(); } catch (e) {}
           currentController = null;
         }
         var oncePayload = Object.assign({}, payload, { stream: false });
-        Api.chatOnce(key.key, oncePayload).then(function (data) {
+        var onceController = new AbortController();
+        currentController = onceController;
+        var onceRequest;
+        try {
+          onceRequest = Api.chatOnce(key.key, oncePayload, { signal: onceController.signal });
+        } catch (error) {
+          if (currentController === onceController) currentController = null;
+          fail(error.message || reason || '请求失败', error.status, '非流式请求：' + reason);
+          return;
+        }
+        onceRequest.then(function (data) {
           if (!stillCurrent()) return;
           var text = extractText(data);
           var reasoning = extractReasoning(data);
@@ -1256,7 +1389,9 @@
           message.error = '';
           finish();
         }).catch(function (error) {
-          fail(error.message || reason || '请求失败', error.status, '流式回退：' + reason);
+          fail(error.message || reason || '请求失败', error.status, '非流式请求：' + reason);
+        }).then(function () {
+          if (currentController === onceController) currentController = null;
         });
       }
 
@@ -1286,16 +1421,21 @@
           },
           onError: function (error, status) {
             if (!stillCurrent()) return;
-            if (!status || status === 0 || status >= 500 ||
-                /超时|网络|timeout|network/i.test(String(error))) {
-              nonStream(String(error));
+            if (message.content || message.reasoning || message.image) {
+              fail(error, status,
+                '流式请求中断，已保留部分内容；未自动重试，以避免重复计费。请检查计费状态后手动重试。',
+                prettyErr(error) + '；已保留部分内容，未自动重试');
               return;
             }
-            fail(error, status, '流式请求失败');
+            fail(error, status,
+              '流式请求未获得内容，无法确认服务端是否已开始计费；未自动发起第二次请求，请检查计费状态后手动重试。',
+              prettyErr(error) + '；未自动重试，请检查计费状态');
           }
         });
       } catch (error) {
-        nonStream(error.message || '无法建立流式连接');
+        fail(error.message || '无法建立流式连接', error.status,
+          '流式连接未建立或中断；未自动发起第二次请求，请检查计费状态后手动重试。',
+          prettyErr(error.message || '无法建立流式连接') + '；未自动重试，请检查计费状态');
       }
     }
 
@@ -1372,6 +1512,10 @@
     }
 
     function selectModel() {
+      if (streaming) {
+        U.toast('正在生成，请先停止后再切换模型');
+        return;
+      }
       var key = activeKey();
       var scope = scopeKeyFor(key);
       if (!scope) {
@@ -1383,7 +1527,8 @@
           U.toast('正在读取当前令牌的模型', 'err');
           return;
         }
-        loadModels(function () {
+        loadModels(function (ok) {
+          if (ok === false) return;
           if (modelsReady()) selectModel();
           else {
             var latest = activeKey();
@@ -1391,6 +1536,13 @@
               U.toast('当前令牌没有可用文本模型', 'err');
             }
           }
+        });
+        return;
+      }
+      if (modelErrorScope === scope) {
+        U.toast('模型列表刷新失败，正在保留上次结果并重试', 'err');
+        loadModels(function (ok) {
+          if (ok !== false && modelsReady()) selectModel();
         });
         return;
       }
@@ -1415,8 +1567,12 @@
                 closeModelPicker();
                 return;
               }
+              if (!setChatModel(name, true)) {
+                U.toast('正在生成，请先停止后再切换模型');
+                closeModelPicker();
+                return;
+              }
               modelPreference = name;
-              setChatModel(name, true);
               closeModelPicker();
             }
           }, h('span', { class: 'li-icon', html: U.ic('sparkle', 16) }),
@@ -1483,9 +1639,24 @@
       modelLimitsKey = scope;
       modelReadyScope = scope;
       modelLoadingScope = null;
+      modelErrorScope = null;
+      modelErrorText = '';
+      if (!setChatModel(nextModel, true)) nextModel = session.model;
       modelPreference = nextModel;
-      setChatModel(nextModel, true);
       if (!applyExternalModel()) paintModelInfo();
+      return true;
+    }
+
+    function applyModelFailure(error, scope, run, callback) {
+      if (!isCurrent() || run !== modelsRun || scope !== modelScopeKey ||
+          scope !== scopeKeyFor(activeKey())) return false;
+      modelLoadingScope = null;
+      modelReadyScope = scope;
+      modelErrorScope = scope;
+      modelErrorText = prettyErr(error).slice(0, 180);
+      paintModelInfo();
+      paintEstimate();
+      if (callback) callback(false);
       return true;
     }
 
@@ -1496,15 +1667,15 @@
       var scopeChanged = beginModelScope(key);
       modelLoadingScope = scopeKey;
       if (!scopeChanged) {
-        modelList = [];
-        modelReadyScope = null;
+        modelErrorScope = null;
+        modelErrorText = '';
         closeModelPicker();
       }
       if (modelLimitsKey !== scopeKey) {
         modelLimits = {};
         modelLimitsKey = scopeKey;
       }
-      if (scopeChanged || modelReadyScope !== scopeKey) {
+      if (scopeChanged || !modelList.length) {
         modelChip.firstChild.textContent = key ? '正在读取模型…' : '请选择令牌';
       }
       paintModelInfo();
@@ -1522,7 +1693,9 @@
         var items = Array.isArray(data) ? data : (data && (data.data || data.models)) || [];
         finish(items);
       }).catch(function (error) {
-        if (finish([])) U.toast('无法读取当前令牌的可用模型：' + prettyErr(error), 'err');
+        if (applyModelFailure(error, scopeKey, run, callback)) {
+          U.toast('无法读取当前令牌的可用模型：' + prettyErr(error) + '。已保留上次成功加载的列表，可点击模型区域重试', 'err');
+        }
       });
     }
 
@@ -1899,10 +2072,36 @@
       }).catch(function () {});
     }
     function onStorageWarning(event) {
+      if (event.detail && event.detail.accountId && event.detail.accountId !== accountId) return;
       if (storageWarningShown) return;
       storageWarningShown = true;
       U.toast(event.detail && event.detail.compact ?
-        '聊天记录较多，已保留最近内容' : '聊天存储空间已满，请导出后清理', 'err');
+        '最新聊天记录未写入正式存储；已生成压缩恢复副本，旧正式数据未被覆盖。请立即导出备份' :
+        '最新聊天记录未能持久化，旧正式数据未被覆盖；请先导出备份再清理', 'err');
+    }
+    function onStorageRecoveryLoaded(event) {
+      if (event.detail && event.detail.accountId && event.detail.accountId !== accountId) return;
+      if (recoveryWarningShown) return;
+      recoveryWarningShown = true;
+      U.toast('已从独立恢复副本载入最近的聊天内容；请立即导出备份', 'err');
+    }
+    function onSessionsTrimmed(event) {
+      var detail = event && event.detail;
+      if (!detail || detail.accountId !== accountId || sessionTrimShown) return;
+      sessionTrimShown = true;
+      var extra = detail.evictedPinned ?
+        '，其中清理了 ' + detail.evictedPinned + ' 条较早的置顶会话' : '';
+      U.toast('聊天会话达到 ' + detail.limit + ' 条上限，已保留当前会话并优先保留置顶会话' +
+        extra + '；请导出备份后再清理历史', 'err');
+    }
+    function savePageState() {
+      if (!disposed) saveNow();
+    }
+    function onPageHide() {
+      savePageState();
+    }
+    function onVisibilityChange() {
+      if (document.visibilityState === 'hidden') savePageState();
     }
     function onActivate() {
       if (!isCurrent()) return;
@@ -1930,7 +2129,11 @@
     global.addEventListener('pp:keys-changed', onKeysChanged);
     global.addEventListener('pp:plaza-updated', onPlazaUpdated);
     global.addEventListener('pp:chat-storage-warning', onStorageWarning);
+    global.addEventListener('pp:chat-storage-recovery-loaded', onStorageRecoveryLoaded);
+    global.addEventListener('pp:chat-sessions-trimmed', onSessionsTrimmed);
     global.addEventListener('pp:chat-test-updated', onTestUpdated);
+    global.addEventListener('pagehide', onPageHide);
+    document.addEventListener('visibilitychange', onVisibilityChange);
     page.addEventListener('pp:page-activate', onActivate);
     page.addEventListener('pp:page-deactivate', onDeactivate);
     page.addEventListener('pp:page-dispose', onDispose);

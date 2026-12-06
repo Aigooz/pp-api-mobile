@@ -7,9 +7,20 @@ await listenPreview(server);
 const base = `http://127.0.0.1:${server.address().port}`;
 const browser = await chromium.launch({ headless: true });
 const page = await browser.newPage({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+await page.emulateMedia({ reducedMotion: 'reduce' });
 const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const ok = data => ({ status: 200, contentType: 'application/json', body: JSON.stringify({ code: 0, data }) });
+const luminance = hex => {
+  const parts = hex.replace('#', '').match(/../g).map(value => parseInt(value, 16) / 255)
+    .map(value => value <= 0.03928 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4);
+  return 0.2126 * parts[0] + 0.7152 * parts[1] + 0.0722 * parts[2];
+};
+const contrastRatio = (foreground, background) => {
+  const a = luminance(foreground);
+  const b = luminance(background);
+  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+};
 const trendQueries = [];
 const modelQueries = [];
 const canvasRequests = [];
@@ -104,8 +115,112 @@ try {
   assert.equal(statusPost.status, 403);
   const rankingsPost = await fetch(base + '/__proxy/site/api/rankings', { method: 'POST', headers: { 'X-Pp-Preview': '1' } });
   assert.equal(rankingsPost.status, 403);
+  const canvasDescendant = await fetch(base + '/__proxy/canvas/api/v1/canvas/image-tasks-evil', { headers: { 'X-Pp-Preview': '1' } });
+  assert.equal(canvasDescendant.status, 403);
+  const ssoDescendant = await fetch(base + '/__proxy/canvas/sso/api-evil', { method: 'POST', headers: { 'X-Pp-Preview': '1' } });
+  assert.equal(ssoDescendant.status, 403);
+  const encodedTaskSlash = await fetch(base + '/__proxy/canvas/api/v1/canvas/image-tasks/%2Fetc', {
+    method: 'DELETE', headers: { 'X-Pp-Preview': '1' }
+  });
+  assert.equal(encodedTaskSlash.status, 403);
+  const realFetch = globalThis.fetch;
+  let forwardedCanvasHeaders = null;
+  globalThis.fetch = async (input, options = {}) => {
+    if (String(input).startsWith('https://canvas.ipkey.vip/api/settings')) {
+      forwardedCanvasHeaders = options.headers;
+      return new Response(JSON.stringify({ code: 0, data: {} }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      });
+    }
+    return realFetch(input, options);
+  };
+  try {
+    const canvasSettings = await realFetch(base + '/__proxy/canvas/api/settings', {
+      headers: { 'X-Pp-Preview': '1', 'X-User-Model-Channel-ID': 'local-preview-channel' }
+    });
+    assert.equal(canvasSettings.status, 200);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.equal(forwardedCanvasHeaders['x-user-model-channel-id'], 'local-preview-channel');
   await page.goto(base);
   await page.getByText('demo-model').first().waitFor();
+  assert.match(await page.locator('meta[name="viewport"]').getAttribute('content'), /user-scalable=yes/);
+  assert.match(await page.locator('meta[name="viewport"]').getAttribute('content'), /maximum-scale=5/);
+  const palettes = await page.evaluate(() => {
+    const root = document.documentElement;
+    const original = root.getAttribute('data-theme');
+    if (original !== null) root.removeAttribute('data-theme');
+    const lightStyle = getComputedStyle(root);
+    const light = {
+      muted2: lightStyle.getPropertyValue('--muted-2').trim(),
+      surface: lightStyle.getPropertyValue('--surface').trim(),
+      bg: lightStyle.getPropertyValue('--bg').trim()
+    };
+    root.setAttribute('data-theme', 'dark');
+    const darkStyle = getComputedStyle(root);
+    const dark = {
+      muted2: darkStyle.getPropertyValue('--muted-2').trim(),
+      surface: darkStyle.getPropertyValue('--surface').trim(),
+      surface2: darkStyle.getPropertyValue('--surface-2').trim()
+    };
+    if (original === null) root.removeAttribute('data-theme');
+    else root.setAttribute('data-theme', original);
+    return { light, dark };
+  });
+  assert.ok(contrastRatio(palettes.light.muted2, palettes.light.surface) >= 4.5);
+  assert.ok(contrastRatio(palettes.light.muted2, palettes.light.bg) >= 4.5);
+  assert.ok(contrastRatio(palettes.dark.muted2, palettes.dark.surface) >= 4.5);
+  assert.ok(contrastRatio(palettes.dark.muted2, palettes.dark.surface2) >= 4.5);
+  const reducedMotion = await page.evaluate(() => {
+    const typing = U.el('span', { class: 'typing' }, U.el('i'), U.el('i'), U.el('i'));
+    const refresh = U.el('div', { class: 'appbar-refresh is-refreshing' }, U.el('span', { html: U.ic('refresh', 16) }));
+    document.body.append(typing, refresh);
+    const result = [getComputedStyle(typing.firstChild).animationName,
+      getComputedStyle(refresh.firstChild).animationName];
+    typing.remove();
+    refresh.remove();
+    return result;
+  });
+  assert.deepEqual(reducedMotion, ['none', 'none']);
+  await page.evaluate(() => {
+    const trigger = U.el('button', { id: 'sheet-test-trigger', type: 'button', text: '打开测试弹层' });
+    document.body.appendChild(trigger);
+    trigger.focus();
+    window.__sheetTest = U.sheet({
+      title: '无障碍弹层',
+      body: U.el('div', null, U.el('button', { id: 'sheet-test-first', type: 'button', text: '第一项' })),
+      actions: [{ label: '完成' }]
+    });
+  });
+  const dialog = page.getByRole('dialog', { name: '无障碍弹层' });
+  await dialog.waitFor();
+  assert.equal(await dialog.getAttribute('aria-modal'), 'true');
+  const labelledBy = await dialog.getAttribute('aria-labelledby');
+  assert.equal(await page.locator(`#${labelledBy}`).innerText(), '无障碍弹层');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'sheet-test-first');
+  await page.keyboard.press('Shift+Tab');
+  assert.match(await page.evaluate(() => document.activeElement.textContent), /完成/);
+  await page.keyboard.press('Tab');
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'sheet-test-first');
+  await page.keyboard.press('Escape');
+  await dialog.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => document.activeElement.id), 'sheet-test-trigger');
+  await page.evaluate(() => document.getElementById('sheet-test-trigger').remove());
+  const listItemSemantics = await page.evaluate(() => {
+    window.__listItemClicks = 0;
+    const button = PagesCore.listItem('refresh', '键盘列表', 'Enter 与 Space', null, () => window.__listItemClicks++);
+    button.id = 'list-item-keyboard-test';
+    document.body.appendChild(button);
+    button.focus();
+    return { tag: button.tagName, role: button.getAttribute('role') };
+  });
+  assert.deepEqual(listItemSemantics, { tag: 'BUTTON', role: null });
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Space');
+  assert.equal(await page.evaluate(() => window.__listItemClicks), 2);
+  await page.evaluate(() => document.getElementById('list-item-keyboard-test').remove());
   assert.equal(await page.locator('.tab').count(), 5);
   await page.getByRole('button', { name: '模型', exact: true }).click();
   await page.getByText('测试价格目录').waitFor();

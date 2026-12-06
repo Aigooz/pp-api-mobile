@@ -810,7 +810,13 @@
       loadLogs();
     }
     var search = h('input', { class: 'input usage-search', type: 'search', placeholder: '模型、令牌或请求 ID', 'aria-label': '搜索调用记录',
-      enterkeyhint: 'search', maxlength: '150', oninput: function () { if (!search.value && searchFilter) applySearch(); } });
+      enterkeyhint: 'search', maxlength: '150',
+      oninput: function () { if (!search.value && searchFilter) applySearch(); },
+      onkeydown: function (event) {
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        applySearch();
+      } });
     var logTools = h('div', { class: 'usage-log-tools' },
       h('div', { class: 'usage-log-tools-head' }, h('div', null, h('strong', null, '调用记录')),
         h('div', { class: 'usage-status-seg', role: 'group', 'aria-label': '调用状态' },
@@ -1200,16 +1206,7 @@
       h('button', {
         class: 'btn btn-block btn-danger',
         onclick: function () {
-          U.confirm('退出当前账号', '退出后此账号需要重新登录，其他账号不受影响。', '退出', true).then(function (ok) {
-            if (!ok) return;
-            var pending = Api.logout();
-            App.refreshPublic();
-            App.go('#/accounts', true);
-            pending.then(function (result) {
-              if (result.saved) U.toast('已退出当前账号', 'ok');
-              else U.toast('安全存储写入失败，退出状态可能不会在重启后保留。', 'err');
-            });
-          });
+          confirmLogout();
         }
       }, '退出登录')));
 
@@ -1231,19 +1228,59 @@
     return page;
   }
 
+  function refreshKeysAfterManualRefresh(result) {
+    if (!Api.AUTH.isLogged()) return Promise.resolve(result);
+    return Api.keys(1, 100).then(function (data) {
+      var items = arrOf(data);
+      global.S.keys = items;
+      result.succeeded.push('keys');
+      global.dispatchEvent(new CustomEvent('pp:keys-updated', { detail: { account: Api.AUTH.currentId(), items: items } }));
+      return result;
+    }, function (error) {
+      result.failed.push({ name: 'keys', error: error });
+      return result;
+    });
+  }
+
+  function finishManualRefresh(result) {
+    result.ok = result.failed.length === 0;
+    result.partial = result.failed.length > 0 && result.succeeded.length > 0;
+    if (result.ok) U.toast('已同步最新数据', 'ok');
+    else if (result.partial) U.toast('部分数据同步失败，请稍后重试', 'err');
+    else U.toast('同步失败，请稍后重试', 'err');
+    return result;
+  }
+
   function manualRefresh() {
     U.toast('正在同步…');
-    return App.refreshCurrent().then(function () {
-      if (Api.AUTH.isLogged()) {
-        Api.keys(1, 100).then(function (data) {
-          var items = arrOf(data);
-          global.S.keys = items;
-          global.dispatchEvent(new CustomEvent('pp:keys-updated', { detail: { account: Api.AUTH.currentId(), items: items } }));
-        }).catch(function () {});
+    return App.refreshCurrent().then(refreshKeysAfterManualRefresh)
+      .then(finishManualRefresh)
+      .catch(function () {
+        U.toast('同步失败，请稍后重试', 'err');
+        return { ok: false, partial: false, failed: [{ name: 'refresh' }], succeeded: [] };
+      });
+  }
+
+  function logoutCurrent() {
+    return Api.logout().then(function (result) {
+      if (!result.saved || !result.loggedOut) {
+        U.toast('退出失败，本机账号仍保持登录，请稍后重试', 'err');
+        return result;
       }
-      U.toast('已同步最新数据', 'ok');
-    }).catch(function () {
-      U.toast('同步失败，请稍后重试', 'err');
+      App.refreshPublic();
+      App.go('#/accounts', true);
+      if (result.remote === 'confirmed') U.toast('已退出当前账号', 'ok');
+      else U.toast('已在本机退出；服务器注销未确认，请稍后检查登录设备', 'err');
+      return result;
+    }).catch(function (error) {
+      U.toast(error.message || '退出失败，账号仍保持登录', 'err');
+      return { saved: false, loggedOut: false, remote: 'unconfirmed' };
+    });
+  }
+
+  function confirmLogout() {
+    return U.confirm('退出当前账号', '退出后此账号需要重新登录，其他账号不受影响。', '退出', true).then(function (ok) {
+      return ok ? logoutCurrent() : null;
     });
   }
 
@@ -1295,12 +1332,17 @@
             U.confirm('移除账号', '从本机移除 ' + item.email + ' 并删除其本地对话记录，再次使用时需要重新登录。', '移除', true).then(function (ok) {
               if (!ok) return;
               var pending = Api.AUTH.remove(item.id);
-              global.PagesChat.removeAccountData(item.id);
-              if (item.active) App.refreshPublic();
-              App.go('#/accounts', true);
               pending.then(function (saved) {
-                if (saved) U.toast('已移除账号', 'ok');
-                else U.toast('安全存储写入失败，移除状态可能不会在重启后保留。', 'err');
+                if (!saved) {
+                  U.toast('安全存储写入失败，未移除账号或对话记录。', 'err');
+                  return;
+                }
+                global.PagesChat.removeAccountData(item.id);
+                if (item.active) App.refreshPublic();
+                App.go('#/accounts', true);
+                U.toast('已移除账号', 'ok');
+              }).catch(function (error) {
+                U.toast(error && error.message || '移除账号失败，请稍后重试', 'err');
               });
             });
           }
@@ -1402,13 +1444,7 @@
         listItem('users', '账号管理', saved.rememberPassword ? '当前账号已记住密码，可快速恢复登录' : '添加或切换其他账号', null, function () { App.go('#/accounts'); }),
         listItem('lock', '修改密码', '更新安全存储中的已记住密码', null, function () { openPasswordSheet(); }),
         listItem('warning', '退出当前账号', '其他已保存账号不受影响', null, function () {
-          U.confirm('退出当前账号', '退出后此账号需要重新登录，其他账号不受影响。', '退出', true).then(function (ok) {
-            if (!ok) return;
-            var pending = Api.logout();
-            App.refreshPublic();
-            App.go('#/accounts', true);
-            pending.then(function () { U.toast('已退出当前账号', 'ok'); });
-          });
+          confirmLogout();
         }))));
 
     return page;

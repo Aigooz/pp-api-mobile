@@ -7,9 +7,12 @@ import android.app.NotificationManager;
 import android.content.ContentValues;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.database.Cursor;
 import android.graphics.Color;
 import android.graphics.Rect;
@@ -58,13 +61,16 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
 import java.util.Iterator;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.FutureTask;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.GZIPInputStream;
+import java.util.regex.Pattern;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -83,6 +89,13 @@ public class MainActivity extends Activity {
     private static final int INSTALL_PERMISSION = 8102;
     private static final int IMAGE_PICK = 8103;
     private static final int IMAGE_SAVE = 8104;
+    private static final int MAX_HTTP_RESPONSE_BYTES = 16 * 1024 * 1024;
+    private static final int MAX_REFERENCE_IMAGE_BYTES = 12 * 1024 * 1024;
+    private static final int MAX_IMAGE_BYTES = 24 * 1024 * 1024;
+    private static final int MAX_MULTIPART_FIELDS_BYTES = 64 * 1024;
+    private static final int MAX_STREAM_ERROR_BYTES = 1024 * 1024;
+    private static final Pattern MULTIPART_FIELD_NAME = Pattern.compile("^[A-Za-z0-9_.-]{1,64}$");
+    private static final Pattern HTTP_HEADER_NAME = Pattern.compile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$");
 
     private WebView web;
     private final ExecutorService pool = Executors.newFixedThreadPool(4);
@@ -92,7 +105,13 @@ public class MainActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private long lastBackPress = 0L;
     private long backNavigationPendingUntil = 0L;
+    private volatile String trustedPageUrl;
+    private volatile boolean pageReady;
+    private String lastExternalUrl;
+    private long lastExternalOpen = 0L;
     private boolean openUpdatesOnLoad;
+    private final AtomicLong updateCheckSequence = new AtomicLong();
+    private final AtomicLong activeUpdateCheck = new AtomicLong();
     private Boolean lastKeyboardVisible;
     private int lastKeyboardOverlap = -1;
     private Uri pendingImageUri;
@@ -127,7 +146,7 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setDatabaseEnabled(true);
         s.setAllowFileAccess(true);
-        s.setAllowContentAccess(true);
+        s.setAllowContentAccess(false);
         s.setAllowFileAccessFromFileURLs(false);
         s.setAllowUniversalAccessFromFileURLs(false);
         s.setLoadWithOverviewMode(false);
@@ -144,18 +163,37 @@ public class MainActivity extends Activity {
 
         web.setWebViewClient(new WebViewClient() {
             @Override
+            @SuppressWarnings("deprecation")
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return shouldOverrideExternalNavigation(Uri.parse(url));
+            }
+
+            @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                Uri u = request.getUrl();
-                String scheme = u.getScheme() == null ? "" : u.getScheme();
-                if (u.toString().startsWith(START_URL + "#") || u.toString().equals(START_URL)) return false;
-                if (scheme.equals("https") || scheme.equals("http") || scheme.equals("mailto")) {
-                    try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) {}
+                return shouldOverrideExternalNavigation(request.getUrl());
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                pageReady = false;
+                updateCheckSequence.set(0);
+                activeUpdateCheck.set(0);
+                if (isTrustedWebContent(url)) {
+                    trustedPageUrl = START_URL;
+                    return;
                 }
-                return true;
+                trustedPageUrl = null;
+                view.stopLoading();
+                if (isExternalNavigation(url)) {
+                    try { openExternal(Uri.parse(url)); } catch (Exception ignored) {}
+                }
+                view.loadUrl(START_URL);
             }
 
             @Override
             public void onPageFinished(WebView view, String url) {
+                trustedPageUrl = isTrustedWebContent(url) ? START_URL : null;
+                pageReady = trustedPageUrl != null;
                 // Work out how much (if any) the window already insets the WebView.
                 // With targetSdk 34 the system normally places the view below the
                 // status bar, so no extra CSS padding is needed.
@@ -192,11 +230,52 @@ public class MainActivity extends Activity {
 
         web.setWebChromeClient(new WebChromeClient());
         web.addJavascriptInterface(new Bridge(), "Native");
+        trustedPageUrl = START_URL;
         web.loadUrl(START_URL);
 
         setContentView(web);
         web.getViewTreeObserver().addOnGlobalLayoutListener(this::syncKeyboardState);
         UpdateJobService.schedule(this);
+    }
+
+    private boolean shouldOverrideExternalNavigation(Uri uri) {
+        if (isTrustedWebContent(uri)) return false;
+        if (isExternalNavigation(uri)) openExternal(uri);
+        return true;
+    }
+
+    private static boolean isTrustedWebContent(String url) {
+        return url != null && (url.equals(START_URL) || url.startsWith(START_URL + "#"));
+    }
+
+    private static boolean isTrustedWebContent(Uri uri) {
+        return uri != null && isTrustedWebContent(uri.toString());
+    }
+
+    private static boolean isExternalNavigation(String url) {
+        if (url == null) return false;
+        try { return isExternalNavigation(Uri.parse(url)); } catch (Exception ignored) { return false; }
+    }
+
+    private static boolean isExternalNavigation(Uri uri) {
+        if (uri == null) return false;
+        String scheme = uri.getScheme();
+        return "https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)
+                || "mailto".equalsIgnoreCase(scheme);
+    }
+
+    private void openExternal(Uri uri) {
+        if (!isExternalNavigation(uri)) return;
+        String url = uri.toString();
+        long now = System.currentTimeMillis();
+        if (url.equals(lastExternalUrl) && now - lastExternalOpen < 1000) return;
+        lastExternalUrl = url;
+        lastExternalOpen = now;
+        try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); } catch (Exception ignored) {}
+    }
+
+    private boolean isTrustedBridgeSource() {
+        return START_URL.equals(trustedPageUrl);
     }
 
     private void syncKeyboardState() {
@@ -226,7 +305,13 @@ public class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
-        if (ACTION_UPDATE.equals(intent.getAction())) callJs("window.App && window.App.go('#/updates', true)");
+        if (ACTION_UPDATE.equals(intent.getAction())) {
+            openUpdatesOnLoad = true;
+            if (pageReady) {
+                openUpdatesOnLoad = false;
+                callJs("window.App && window.App.go('#/updates', true)");
+            }
+        }
     }
 
     private String jsStr(String s) {
@@ -295,7 +380,7 @@ public class MainActivity extends Activity {
             while (it.hasNext()) {
                 String k = it.next();
                 String v = h.optString(k, null);
-                if (v != null) c.setRequestProperty(k, v);
+                if (v != null) setSafeHeader(c, k, v);
             }
         }
         if (body != null && body.length() > 0 && !"GET".equalsIgnoreCase(method)) {
@@ -311,19 +396,30 @@ public class MainActivity extends Activity {
         return c;
     }
 
+    private static void setSafeHeader(HttpURLConnection connection, String name, String value) {
+        if (name == null || !HTTP_HEADER_NAME.matcher(name).matches() ||
+                value == null || value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0) {
+            throw new SecurityException("HTTP header 不合法");
+        }
+        connection.setRequestProperty(name, value);
+    }
+
     private static String readAll(InputStream raw) throws Exception {
+        return readAll(raw, MAX_HTTP_RESPONSE_BYTES);
+    }
+
+    private static String readAll(InputStream raw, int maxBytes) throws Exception {
         if (raw == null) return "";
-        InputStream in = new BufferedInputStream(raw);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buf = new byte[8192];
-        int n;
-        while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-        in.close();
+        readAllInto(raw, out, maxBytes, "网络响应");
         return out.toString("UTF-8");
     }
 
     private static String readBody(HttpURLConnection c) throws Exception {
         int code = c.getResponseCode();
+        if (c.getContentLength() > MAX_HTTP_RESPONSE_BYTES) {
+            throw new java.io.IOException("网络响应过大");
+        }
         String enc = c.getContentEncoding();
         InputStream raw = code >= 400 ? c.getErrorStream() : c.getInputStream();
         if (raw != null && enc != null && enc.toLowerCase().contains("gzip")) {
@@ -337,7 +433,7 @@ public class MainActivity extends Activity {
         try {
             for (Map.Entry<String, java.util.List<String>> e : c.getHeaderFields().entrySet()) {
                 if (e.getKey() == null || e.getValue() == null || e.getValue().isEmpty()) continue;
-                try { o.put(e.getKey().toLowerCase(), e.getValue().get(0)); } catch (Exception ignored) {}
+                try { o.put(e.getKey().toLowerCase(java.util.Locale.ROOT), e.getValue().get(0)); } catch (Exception ignored) {}
             }
         } catch (Exception ignored) {}
         return o.toString();
@@ -370,6 +466,22 @@ public class MainActivity extends Activity {
         return "image/jpeg";
     }
 
+    private static String uploadMime(String mime, String name) {
+        String normalized = mime == null ? "" : mime.trim().toLowerCase(java.util.Locale.ROOT);
+        if (normalized.isEmpty()) {
+            String lower = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
+            if (lower.endsWith(".png")) normalized = "image/png";
+            else if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) normalized = "image/jpeg";
+            else if (lower.endsWith(".webp")) normalized = "image/webp";
+        }
+        if (!isAllowedUploadMime(normalized)) throw new SecurityException("上传图片格式不支持");
+        return normalized;
+    }
+
+    private static boolean isAllowedUploadMime(String mime) {
+        return "image/png".equals(mime) || "image/jpeg".equals(mime) || "image/webp".equals(mime);
+    }
+
     private static String imageExtension(String mime, String name) {
         String lower = name == null ? "" : name.toLowerCase(java.util.Locale.ROOT);
         if (lower.endsWith(".png")) return "png";
@@ -389,14 +501,18 @@ public class MainActivity extends Activity {
         return base.replaceAll("[\\\\/:*?\"<>|\\r\\n]", "_");
     }
 
-    private static byte[] decodeImageBytes(String base64) throws Exception {
+    private static byte[] decodeImageBytes(String base64, int maxDecodedBytes) throws Exception {
         if (base64 == null || base64.trim().isEmpty()) throw new IllegalArgumentException("图片内容为空");
         String raw = base64.trim();
         int comma = raw.indexOf(',');
         if (comma >= 0 && raw.substring(0, comma).toLowerCase(java.util.Locale.ROOT).startsWith("data:")) {
             raw = raw.substring(comma + 1);
         }
-        return Base64.decode(raw, Base64.DEFAULT);
+        long maxEncoded = ((long) maxDecodedBytes + 2L) / 3L * 4L + 8L;
+        if (raw.length() > maxEncoded + 4096L) throw new IllegalArgumentException("图片文件过大");
+        byte[] decoded = Base64.decode(raw, Base64.DEFAULT);
+        if (decoded.length > maxDecodedBytes) throw new IllegalArgumentException("图片文件过大");
+        return decoded;
     }
 
     private static Bitmap decodeBoundedBitmap(byte[] bytes, int maxSide) {
@@ -442,6 +558,8 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        pageReady = false;
+        activeUpdateCheck.set(0);
         pool.shutdownNow();
         streamPool.shutdownNow();
         for (FutureTask<Void> task : streamJobs.values()) task.cancel(true);
@@ -477,6 +595,32 @@ public class MainActivity extends Activity {
         updateCallback("error", result);
     }
 
+    private void updateCheckCallback(String state, JSONObject data, long checkId) {
+        if (checkId <= 0 || activeUpdateCheck.get() != checkId) return;
+        JSONObject payload = data == null ? new JSONObject() : data;
+        try { payload.put("check_id", checkId); } catch (Exception ignored) {}
+        updateCallback(state, payload);
+    }
+
+    private void updateCheckError(String message, long checkId) {
+        JSONObject result = new JSONObject();
+        try { result.put("message", message); } catch (Exception ignored) {}
+        updateCheckCallback("error", result, checkId);
+    }
+
+    private boolean isActiveUpdateCheck(long checkId) {
+        return checkId > 0 && activeUpdateCheck.get() == checkId;
+    }
+
+    private synchronized long beginUpdateCheck(long requestedCheckId) {
+        long checkId = requestedCheckId > 0
+                ? requestedCheckId
+                : updateCheckSequence.incrementAndGet();
+        if (checkId > updateCheckSequence.get()) updateCheckSequence.set(checkId);
+        activeUpdateCheck.set(checkId);
+        return checkId;
+    }
+
     private JSONObject savedRelease(String key) throws Exception {
         String raw = UpdateClient.prefs(MainActivity.this).getString(key, "");
         JSONObject release = new JSONObject(raw);
@@ -484,22 +628,26 @@ public class MainActivity extends Activity {
         return release;
     }
 
-    private void checkUpdate(final boolean notifyIfCurrent) {
-        updateCallback("checking", null);
+    private void checkUpdate(final boolean notifyIfCurrent, final long checkId) {
+        updateCheckCallback("checking", null, checkId);
         pool.execute(new Runnable() {
             @Override public void run() {
                 try {
+                    if (!isActiveUpdateCheck(checkId) || Thread.currentThread().isInterrupted()) return;
                     JSONObject release = UpdateClient.fetchLatest();
+                    if (!isActiveUpdateCheck(checkId) || Thread.currentThread().isInterrupted()) return;
                     if (release != null && UpdateClient.compareVersions(release.getString("version"), UpdateClient.currentVersion(MainActivity.this)) > 0) {
                         if (!UpdateClient.prefs(MainActivity.this).edit().putString(UpdateClient.RELEASE_KEY, release.toString()).commit()) {
                             throw new IllegalStateException("无法保存更新信息");
                         }
-                        updateCallback("available", release);
+                        updateCheckCallback("available", release, checkId);
                     } else {
                         UpdateClient.prefs(MainActivity.this).edit().remove(UpdateClient.RELEASE_KEY).apply();
-                        updateCallback("current", null);
+                        updateCheckCallback("current", null, checkId);
                     }
-                } catch (Exception e) { updateError(e.getMessage() == null ? "检查更新失败" : e.getMessage()); }
+                } catch (Exception e) {
+                    updateCheckError(e.getMessage() == null ? "检查更新失败" : e.getMessage(), checkId);
+                }
             }
         });
     }
@@ -576,14 +724,34 @@ public class MainActivity extends Activity {
         pool.execute(new Runnable() {
             @Override public void run() {
                 try {
-                    UpdateClient.verifyApk(MainActivity.this, updateFile(MainActivity.this), savedRelease(UpdateClient.DOWNLOAD_RELEASE_KEY));
-                    Uri uri = UpdateFileProvider.uriFor(MainActivity.this);
-                    Intent install = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
-                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                    grantUriPermission("com.android.packageinstaller", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                    grantUriPermission("com.google.android.packageinstaller", uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                    final File verifiedFile = updateFile(MainActivity.this);
+                    if (verifiedFile == null) throw new IllegalStateException("安装包目录不可用");
+                    UpdateClient.verifyApk(MainActivity.this, verifiedFile, savedRelease(UpdateClient.DOWNLOAD_RELEASE_KEY));
+                    final long verifiedLength = verifiedFile.length();
+                    final long verifiedModified = verifiedFile.lastModified();
                     ui.post(new Runnable() { @Override public void run() {
                         try {
+                            File current = updateFile(MainActivity.this);
+                            if (current == null || !current.isFile() ||
+                                    current.length() != verifiedLength || current.lastModified() != verifiedModified) {
+                                updateError("安装包已变化，请重新下载");
+                                return;
+                            }
+                            Uri uri = UpdateFileProvider.uriFor(MainActivity.this);
+                            Intent install = new Intent(Intent.ACTION_VIEW)
+                                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                            install.setClipData(ClipData.newRawUri("update apk", uri));
+                            ComponentName installer = resolveSystemInstaller(install);
+                            if (installer == null) {
+                                updateError("未找到可信的系统安装器");
+                                return;
+                            }
+                            install.setComponent(installer);
+                            try {
+                                grantUriPermission(installer.getPackageName(), uri,
+                                        Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            } catch (Exception ignored) {}
                             startActivity(install);
                             // The installer is a separate task; keep the app task out of
                             // the foreground until the user returns to it explicitly.
@@ -596,6 +764,30 @@ public class MainActivity extends Activity {
                 } catch (Exception e) { updateError(e.getMessage() == null ? "无法打开安装器" : e.getMessage()); }
             }
         });
+    }
+
+    private ComponentName resolveSystemInstaller(Intent intent) {
+        List<ResolveInfo> handlers = getPackageManager().queryIntentActivities(
+                intent, 0);
+        if (handlers == null) return null;
+        ComponentName fallback = null;
+        for (ResolveInfo handler : handlers) {
+            if (handler == null || handler.activityInfo == null || handler.activityInfo.applicationInfo == null) continue;
+            ApplicationInfo application = handler.activityInfo.applicationInfo;
+            int systemFlags = ApplicationInfo.FLAG_SYSTEM | ApplicationInfo.FLAG_UPDATED_SYSTEM_APP;
+            if ((application.flags & systemFlags) == 0) continue;
+            String packageName = handler.activityInfo.packageName;
+            if (packageName == null || handler.activityInfo.name == null) continue;
+            ComponentName component = new ComponentName(packageName, handler.activityInfo.name);
+            if ("com.google.android.packageinstaller".equals(packageName) ||
+                    "com.android.packageinstaller".equals(packageName)) {
+                return component;
+            }
+            if (fallback == null && packageName.toLowerCase(java.util.Locale.ROOT).contains("packageinstaller")) {
+                fallback = component;
+            }
+        }
+        return fallback;
     }
 
     @Override
@@ -693,8 +885,7 @@ public class MainActivity extends Activity {
                     }
                     ByteArrayOutputStream bytes = new ByteArrayOutputStream();
                     InputStream raw = getContentResolver().openInputStream(selectedUri);
-                    readAllInto(raw, bytes);
-                    if (bytes.size() > 12 * 1024 * 1024) throw new SecurityException("参考图不能超过 12 MB");
+                    readAllInto(raw, bytes, MAX_REFERENCE_IMAGE_BYTES, "参考图");
                     String encoded = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP);
                     String name = "reference." + (mime.contains("png") ? "png" : mime.contains("webp") ? "webp" : "jpg");
                     try (Cursor cursor = getContentResolver().query(selectedUri, new String[]{OpenableColumns.DISPLAY_NAME},
@@ -722,20 +913,25 @@ public class MainActivity extends Activity {
         });
     }
 
-    private static void readAllInto(InputStream raw, OutputStream out) throws Exception {
-        if (raw == null) throw new java.io.FileNotFoundException("图片不存在");
-        InputStream in = new BufferedInputStream(raw);
-        byte[] buffer = new byte[8192];
-        int count;
-        while ((count = in.read(buffer)) > 0) out.write(buffer, 0, count);
-        in.close();
+    private static long readAllInto(InputStream raw, OutputStream out, long maxBytes, String label) throws Exception {
+        if (raw == null) throw new java.io.FileNotFoundException(label + "不存在");
+        long total = 0L;
+        try (InputStream in = new BufferedInputStream(raw)) {
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = in.read(buffer)) != -1) {
+                if (total > maxBytes - count) throw new java.io.IOException(label + "过大");
+                out.write(buffer, 0, count);
+                total += count;
+            }
+        }
+        return total;
     }
 
     private byte[] readImageBytes(Uri uri) throws Exception {
         ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         InputStream raw = getContentResolver().openInputStream(uri);
-        readAllInto(raw, bytes);
-        if (bytes.size() > 24 * 1024 * 1024) throw new SecurityException("图片文件过大");
+        readAllInto(raw, bytes, MAX_IMAGE_BYTES, "图片");
         return bytes.toByteArray();
     }
 
@@ -745,22 +941,20 @@ public class MainActivity extends Activity {
             JSONObject headers = new JSONObject(rawHeaders == null || rawHeaders.isEmpty() ? "{}" : rawHeaders);
             String authorization = headers.optString("Authorization", "").trim();
             if (authorization.startsWith("Bearer ") && authorization.length() > 7) {
-                connection.setRequestProperty("Authorization", authorization);
+                setSafeHeader(connection, "Authorization", authorization);
             }
         } catch (Exception ignored) {}
     }
 
     private static byte[] fetchImageBytes(String url, String rawHeaders) throws Exception {
         if (url != null && url.toLowerCase(java.util.Locale.ROOT).startsWith("da" + "ta:")) {
-            byte[] bytes = decodeImageBytes(url);
+            byte[] bytes = decodeImageBytes(url, MAX_IMAGE_BYTES);
             if (bytes.length <= 0) throw new java.io.IOException("图片内容为空");
-            if (bytes.length > 24 * 1024 * 1024) throw new java.io.IOException("图片文件过大");
             return bytes;
         }
         if (url != null && url.toLowerCase(java.util.Locale.ROOT).startsWith("data:image/")) {
-            byte[] bytes = decodeImageBytes(url);
+            byte[] bytes = decodeImageBytes(url, MAX_IMAGE_BYTES);
             if (bytes.length <= 0) throw new java.io.IOException("图片内容为空");
-            if (bytes.length > 24 * 1024 * 1024) throw new java.io.IOException("图片文件过大");
             return bytes;
         }
         URL target = new URL(url);
@@ -779,10 +973,10 @@ public class MainActivity extends Activity {
             applyImageHeaders(c, target, rawHeaders);
             int status = c.getResponseCode();
             if (status < 200 || status >= 300) throw new java.io.IOException("图片下载失败（" + status + "）");
+            if (c.getContentLength() > MAX_IMAGE_BYTES) throw new java.io.IOException("图片文件过大");
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-            readAllInto(c.getInputStream(), bytes);
+            readAllInto(c.getInputStream(), bytes, MAX_IMAGE_BYTES, "图片");
             if (bytes.size() <= 0) throw new java.io.IOException("图片内容为空");
-            if (bytes.size() > 24 * 1024 * 1024) throw new java.io.IOException("图片文件过大");
             return bytes.toByteArray();
         } finally {
             c.disconnect();
@@ -933,10 +1127,11 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public String secureMode() { return "sync"; }
+        public String secureMode() { return isTrustedBridgeSource() ? "sync" : "unavailable"; }
 
         @JavascriptInterface
         public synchronized String secureGet() {
+            if (!isTrustedBridgeSource()) return null;
             String stored = getSharedPreferences(AUTH_PREFERENCES, MODE_PRIVATE).getString(AUTH_VALUE, "");
             if (stored.isEmpty()) return "";
             try {
@@ -953,6 +1148,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public synchronized boolean secureSet(String value) {
+            if (!isTrustedBridgeSource()) return false;
             if (value == null) return false;
             try {
                 Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
@@ -972,6 +1168,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void http(final String id, final String method, final String url,
                          final String headers, final String body) {
+            if (!isTrustedBridgeSource()) return;
             pool.execute(new Runnable() {
                 @Override public void run() {
                     HttpURLConnection c = null;
@@ -998,6 +1195,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void stream(final String id, final String method, final String url,
                            final String headers, final String body) {
+            if (!isTrustedBridgeSource()) return;
             FutureTask<Void> task = new FutureTask<Void>(new Runnable() {
                 @Override public void run() {
                     HttpURLConnection c = null;
@@ -1009,7 +1207,7 @@ public class MainActivity extends Activity {
                         c.setReadTimeout(300000);
                         int status = c.getResponseCode();
                         if (status >= 400) {
-                            String err = readAll(c.getErrorStream());
+                            String err = readAll(c.getErrorStream(), MAX_STREAM_ERROR_BYTES);
                             callJs("window.__nativeEnd(" + jsStr(id) + "," + jsStr(err) + ","
                                     + status + ")");
                             return;
@@ -1043,6 +1241,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void abort(final String id) {
+            if (!isTrustedBridgeSource()) return;
             FutureTask<Void> task = streamJobs.remove(id);
             if (task != null) task.cancel(true);
             HttpURLConnection c = active.remove(id);
@@ -1053,6 +1252,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void toast(final String msg) {
+            if (!isTrustedBridgeSource()) return;
             ui.post(new Runnable() {
                 @Override public void run() {
                     Toast.makeText(MainActivity.this, msg, Toast.LENGTH_SHORT).show();
@@ -1062,6 +1262,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void copy(final String text) {
+            if (!isTrustedBridgeSource()) return;
             ui.post(new Runnable() {
                 @Override public void run() {
                     ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -1072,6 +1273,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void pickImage(final String id) {
+            if (!isTrustedBridgeSource()) return;
             if (id == null || id.isEmpty()) return;
             if (pendingPickId != null) {
                 try {
@@ -1115,6 +1317,7 @@ public class MainActivity extends Activity {
         public void canvasUpload(final String id, final String url, final String headers,
                                  final String fields, final String base64,
                                  final String mime, final String name) {
+            if (!isTrustedBridgeSource()) return;
             pool.execute(new Runnable() {
                 @Override public void run() {
                     HttpURLConnection c = null;
@@ -1127,19 +1330,27 @@ public class MainActivity extends Activity {
                                 || (target.getPort() != -1 && target.getPort() != 443)) {
                             throw new SecurityException("不支持的上传地址");
                         }
-                        byte[] imageBytes = decodeImageBytes(base64);
-                        if (imageBytes.length > 12 * 1024 * 1024) throw new IllegalArgumentException("参考图不能超过 12 MB");
+                        if (fields != null && fields.length() > MAX_MULTIPART_FIELDS_BYTES) {
+                            throw new SecurityException("上传字段过大");
+                        }
+                        if (headers != null && headers.length() > MAX_MULTIPART_FIELDS_BYTES) {
+                            throw new SecurityException("上传请求头过大");
+                        }
+                        byte[] imageBytes = decodeImageBytes(base64, MAX_REFERENCE_IMAGE_BYTES);
                         String boundary = "----PpCanvas" + UUID.randomUUID().toString().replace("-", "");
                         String contentType = "multipart/form-data; boundary=" + boundary;
                         JSONObject fieldsJson = new JSONObject(fields == null || fields.isEmpty() ? "{}" : fields);
                         JSONObject headersJson = new JSONObject(headers == null || headers.isEmpty() ? "{}" : headers);
                         String imageName = safeImageName(name, mime);
-                        String imageMime = mime == null || !mime.startsWith("image/") ? mimeFromName(imageName) : mime;
+                        String imageMime = uploadMime(mime, imageName);
 
                         ByteArrayOutputStream body = new ByteArrayOutputStream();
                         Iterator<String> names = fieldsJson.keys();
                         while (names.hasNext()) {
                             String key = names.next();
+                            if (!MULTIPART_FIELD_NAME.matcher(key).matches()) {
+                                throw new SecurityException("上传字段名不合法");
+                            }
                             String value = fieldsJson.optString(key, "");
                             body.write(("--" + boundary + "\r\n"
                                     + "Content-Disposition: form-data; name=\"" + key + "\"\r\n\r\n"
@@ -1168,7 +1379,7 @@ public class MainActivity extends Activity {
                             String value = headersJson.optString(key, null);
                             if (value != null && !"content-type".equalsIgnoreCase(key)
                                     && !"content-length".equalsIgnoreCase(key)) {
-                                c.setRequestProperty(key, value);
+                                setSafeHeader(c, key, value);
                             }
                         }
                         active.put(id, c);
@@ -1194,6 +1405,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void saveImage(final String url, final String name, final String id, final String headers) {
+            if (!isTrustedBridgeSource()) return;
             if (id == null || id.isEmpty()) return;
             pool.execute(new Runnable() {
                 @Override public void run() {
@@ -1213,6 +1425,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void shareImage(final String url, final String name, final String id, final String headers) {
+            if (!isTrustedBridgeSource()) return;
             if (id == null || id.isEmpty()) return;
             pool.execute(new Runnable() {
                 @Override public void run() {
@@ -1231,6 +1444,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void open(final String url) {
+            if (!isTrustedBridgeSource()) return;
             ui.post(new Runnable() {
                 @Override public void run() {
                     try {
@@ -1238,16 +1452,15 @@ public class MainActivity extends Activity {
                         String scheme = uri.getScheme();
                         if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)
                                 && !"mailto".equalsIgnoreCase(scheme)) return;
-                        startActivity(new Intent(Intent.ACTION_VIEW, uri));
-                    } catch (Exception e) {
-                        Toast.makeText(MainActivity.this, "无法打开链接", Toast.LENGTH_SHORT).show();
-                    }
+                        openExternal(uri);
+                    } catch (Exception ignored) {}
                 }
             });
         }
 
         @JavascriptInterface
         public void vibrate(final int ms) {
+            if (!isTrustedBridgeSource()) return;
             try {
                 android.os.Vibrator v = (android.os.Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
                 if (v != null) v.vibrate(ms);
@@ -1256,6 +1469,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String device() {
+            if (!isTrustedBridgeSource()) return "{}";
             JSONObject o = new JSONObject();
             try {
                 o.put("model", Build.MODEL);
@@ -1269,16 +1483,32 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public void updateCheck(final boolean notifyIfCurrent) { checkUpdate(notifyIfCurrent); }
+        public void updateCheck(final boolean notifyIfCurrent) {
+            if (!isTrustedBridgeSource()) return;
+            checkUpdate(notifyIfCurrent, beginUpdateCheck(0));
+        }
 
         @JavascriptInterface
-        public void updateDownload() { downloadUpdate(); }
+        public void updateCheck(final boolean notifyIfCurrent, final int requestedCheckId) {
+            if (!isTrustedBridgeSource()) return;
+            checkUpdate(notifyIfCurrent, beginUpdateCheck(requestedCheckId));
+        }
 
         @JavascriptInterface
-        public void updateInstall() { ui.post(new Runnable() { @Override public void run() { installUpdate(); } }); }
+        public void updateDownload() {
+            if (!isTrustedBridgeSource()) return;
+            downloadUpdate();
+        }
+
+        @JavascriptInterface
+        public void updateInstall() {
+            if (!isTrustedBridgeSource()) return;
+            ui.post(new Runnable() { @Override public void run() { installUpdate(); } });
+        }
 
         @JavascriptInterface
         public void updateResume() {
+            if (!isTrustedBridgeSource()) return;
             if (UpdateService.running()) { updateCallback("downloading", progressSnapshot()); return; }
             try {
                 JSONObject release = savedRelease(UpdateClient.DOWNLOAD_RELEASE_KEY);
@@ -1308,13 +1538,19 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
-        public String updateProgress() { return progressSnapshot().toString(); }
+        public String updateProgress() {
+            return isTrustedBridgeSource() ? progressSnapshot().toString() : "{}";
+        }
 
         @JavascriptInterface
-        public void updateCancel() { UpdateService.requestCancel(); }
+        public void updateCancel() {
+            if (!isTrustedBridgeSource()) return;
+            UpdateService.requestCancel();
+        }
 
         @JavascriptInterface
         public String updateNotificationState() {
+            if (!isTrustedBridgeSource()) return "disabled";
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return "disabled";
             NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (manager == null) return "disabled";
@@ -1328,6 +1564,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void updateEnableNotifications() {
+            if (!isTrustedBridgeSource()) return;
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
                     !UpdateClient.prefs(MainActivity.this).getBoolean("notification_asked", false)) {
                 UpdateClient.prefs(MainActivity.this).edit().putBoolean("notification_asked", true).apply();
@@ -1344,6 +1581,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void statusBar(final String color, final boolean darkIcons) {
+            if (!isTrustedBridgeSource()) return;
             ui.post(new Runnable() {
                 @Override public void run() {
                     try {
@@ -1381,6 +1619,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void keepAwake(final boolean on) {
+            if (!isTrustedBridgeSource()) return;
             ui.post(new Runnable() {
                 @Override public void run() {
                     if (on) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);

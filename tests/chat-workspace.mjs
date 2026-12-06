@@ -262,7 +262,9 @@ async function selectModel(page, name) {
 }
 
 async function waitForModelName(page, name) {
-  await page.locator('.composer-meta').getByText(name, { exact: true }).waitFor();
+  await page.waitForFunction(expected => {
+    return document.querySelector('.chat-toolbar .chip span')?.textContent === expected;
+  }, name);
 }
 
 function storedActiveSession(page) {
@@ -449,6 +451,23 @@ try {
       await page.locator('.bubble.is-favorite').filter({ hasText: '第一次提问' }).waitFor();
       await openMessageMenu(page, '第一次提问');
       await page.locator('.sheet').getByText('取消收藏').click();
+
+      // Deleting a user turn removes its immediately following answer node as one unit.
+      await openMessageMenu(page, '第一次提问');
+      await page.locator('.sheet').getByText('从对话中删除').click();
+      await page.locator('.sheet').getByRole('button', { name: '删除', exact: true }).click();
+      await page.getByText('第一次提问').waitFor({ state: 'detached' });
+      assert.equal(await page.getByText('回答版本 1', { exact: true }).count(), 0);
+      assert.equal(await page.getByText('回答版本 2', { exact: true }).count(), 0);
+      const storedAfterDelete = await page.evaluate(() => localStorage.getItem(
+        'pp_api_chat_store_v2:' + encodeURIComponent('email:test@example.test')));
+      assert.doesNotMatch(storedAfterDelete, /第一次提问|回答版本 1|回答版本 2/);
+      await page.reload();
+      await page.locator('.composer textarea').waitFor();
+      assert.equal(await page.getByText('第一次提问', { exact: true }).count(), 0);
+      assert.equal(await page.getByText('回答版本 1', { exact: true }).count(), 0);
+      assert.equal(await page.getByText('回答版本 2', { exact: true }).count(), 0);
+
       await openMessageMenu(page, '旧格式回答');
       await page.locator('.sheet').getByText('非流式重试').click();
       await page.getByText('非流式版本').waitFor();
