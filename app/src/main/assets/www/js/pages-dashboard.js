@@ -137,7 +137,7 @@
     if (granularity !== 'hour') granularity = 'day';
     var rangeMode = U.store.get('dashboard_range_mode:' + encodeURIComponent(account.id), '7d');
     if (['today', '7d', '30d', 'custom'].indexOf(rangeMode) < 0) rangeMode = '7d';
-    var requestVersion = 0, summaryVersion = 0, lastSummary = null, appliedQuery = null, refreshedAt = Date.now(), refreshTimer = null;
+    var requestVersion = 0, summaryVersion = 0, lastSummary = null, lastSummarySig = null, appliedQuery = null, refreshedAt = Date.now(), refreshTimer = null;
     var totalConcurrency = null;
     function current() { return Api.AUTH.matches(account) && App.isPageRetained(page); }
     var granularityControl = h('div', { class: 'seg dashboard-granularity', 'aria-label': '统计粒度' },
@@ -296,9 +296,25 @@
           sum += Number(value);
           known++;
         });
-        totalConcurrency = items.length && known === items.length ? sum : (known ? sum : null);
-        if (lastSummary) renderSummary(lastSummary);
+        var next = items.length && known === items.length ? sum : (known ? sum : null);
+        // Only touch the live-concurrency line when the value moves; never rebuild the whole summary.
+        if (next !== totalConcurrency) { totalConcurrency = next; patchConcurrency(); }
       }).catch(function () {});
+    }
+
+    function patchConcurrency() {
+      if (!lastSummary) return;
+      var node = summaryHost.querySelector('.dashboard-live-concurrency');
+      if (!node) return;
+      var text = totalConcurrency == null ? '—' : U.num(totalConcurrency);
+      node.textContent = '当前并发 ' + text + ' 路 · 累计 ' + token(lastSummary.total_tokens);
+    }
+
+    function patchRefreshTime() {
+      var node = summaryHost.querySelector('.dashboard-refresh-time');
+      if (!node) return;
+      node.setAttribute('datetime', new Date(refreshedAt).toISOString());
+      node.textContent = '更新于 ' + new Date(refreshedAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
     }
 
     function renderPlatforms(stats, quotas) {
@@ -356,7 +372,18 @@
       return Api.usageDashboard().then(function (stats) {
         if (!current() || version !== summaryVersion) return;
         stats = stats || {};
+        var sig = '';
+        try { sig = JSON.stringify(stats); } catch (error) { sig = null; }
+        // A silent refresh with a byte-identical payload keeps the existing DOM: only the
+        // timestamp and any changed live-concurrency count are re-synced.
+        var unchanged = silent === true && sig !== null && lastSummary && lastSummarySig === sig;
         lastSummary = stats;
+        lastSummarySig = sig;
+        if (unchanged) {
+          patchRefreshTime();
+          loadConcurrency();
+          return;
+        }
         renderSummary(stats);
         renderPlatforms(stats, {});
         loadConcurrency();

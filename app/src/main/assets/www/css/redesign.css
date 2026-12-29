@@ -1,0 +1,259 @@
+/* Pp API Mobile — Calm Precision refine layer (v3, faithful to preview.html v2).
+   Loaded after app.css + theme.css. Token-driven. It removes nested "card-in-card"
+   frames, flattens the hero into one subtly-tinted surface, promotes the KPI items
+   to standalone tiles, and turns the plaza marketing banner into a compact catalog
+   line. No DOM / class / text changes, so the behaviour tests keep passing. */
+
+:root {
+  --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
+  --r-card: 16px;
+  --r-tile: 14px;
+  --r-chip: 8px;
+  --r-pill: 999px;
+}
+
+body { font-variant-numeric: tabular-nums; }
+
+/* Numbers read like a terminal: monospaced, tabular, tight tracking. */
+.dashboard-metric strong,
+.dashboard-balance-value,
+.dashboard-quality-item strong,
+.key-concurrency strong,
+.li-tail,
+.plaza-price-chip b { font-variant-numeric: tabular-nums; }
+.dashboard-metric strong,
+.dashboard-balance-value,
+.dashboard-quality-item strong,
+.plaza-price-chip b,
+.plaza-price-single {
+  font-family: var(--font-mono);
+  letter-spacing: -.01em;
+}
+
+.card,
+.keycard,
+.account-card { border-radius: var(--r-card); }
+
+/* ==========================================================================
+   Home / Dashboard — one flat hero, floating KPI tiles, no nested frames
+   ========================================================================== */
+
+/* Hero: a single subtly-tinted surface, no coloured top rail. */
+.dashboard-hero-card {
+  background:
+    linear-gradient(160deg, color-mix(in srgb, var(--teal) 12%, var(--surface)), var(--surface) 72%);
+  border-color: color-mix(in srgb, var(--teal) 24%, var(--line));
+  box-shadow: var(--shadow);
+  padding: 16px;
+}
+.dashboard-hero-card::before { display: none; }
+
+/* The balance block is a nested .card — flatten it into the hero. */
+.dashboard-balance-block.card {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  border-radius: 0;
+}
+.dashboard-overview-head { margin-bottom: 2px; }
+
+/* Cost / tokens are two flat cells, not two boxed sub-cards. */
+.dashboard-hero-secondary .dashboard-quality-item.card {
+  background: transparent;
+  border: 0 !important;
+  box-shadow: none;
+  border-radius: 0;
+  min-height: 0;
+  padding: 0;
+}
+
+/* Quality: the header floats on the page; the four KPI items are the cards. */
+.dashboard-quality.card {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 0;
+  overflow: visible;
+}
+.dashboard-quality-head { padding: 0 2px 10px; }
+.dashboard-quality-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  border-radius: 0;
+  overflow: visible;
+}
+.dashboard-quality-grid .dashboard-quality-item.card {
+  background: var(--surface);
+  border: 1px solid var(--line) !important;
+  box-shadow: none;
+  border-radius: var(--r-tile);
+  min-height: 0;
+  padding: 12px;
+}
+.dashboard-quality-item strong {
+  margin: 5px 0 3px;
+  font-size: 19px;
+  font-weight: 750;
+}
+
+/* Detail lines: a compact wrapping flow. Every value stays in the DOM. */
+.dashboard-metric-detail {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 10px;
+  margin-top: 5px;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.dashboard-metric-detail > div { flex: 0 0 auto; max-width: 100%; overflow-wrap: anywhere; }
+
+/* Platform usage rows stay compact. */
+.dashboard-platforms { gap: 6px; }
+.dashboard-platform { padding: 10px 12px; border-radius: var(--r-tile); }
+.dashboard-platform-detail { margin-top: 3px; font-size: 10.5px; }
+.dashboard-quota { margin-top: 6px; }
+
+/* Three quick actions sit quieter than the data. */
+.dashboard-overview-actions .btn {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: none;
+  color: var(--ink-2);
+}
+
+/* Phone: balance on top, one dashed divider, two flat columns, no inner rules. */
+@media (max-width: 699px) {
+  .dashboard-balance-wrap { border-bottom: 0 !important; padding-bottom: 0; }
+  .dashboard-hero-secondary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px dashed color-mix(in srgb, var(--teal) 26%, var(--line));
+  }
+  .dashboard-hero-secondary .dashboard-quality-item + .dashboard-quality-item {
+    padding: 0;
+    border-left: 0 !important;
+  }
+}
+
+/* Ultra-narrow: let a single detail token wrap so nothing overflows at 320. */
+@media (max-width: 359px) {
+  .dashboard-metric-detail > div { white-space: normal; }
+}
+
+/* ==========================================================================
+   Shared components
+   ========================================================================== */
+
+.badge { border-radius: var(--r-pill); }
+.badge.ok,
+.badge.warn,
+.badge.danger,
+.badge.teal { font-weight: 700; }
+
+.notice { border-radius: var(--r-tile); }
+.notice.warn { color: var(--warn); }
+.notice.danger { color: var(--danger); }
+
+.input:focus,
+.select:focus,
+.textarea:focus {
+  border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--teal-soft);
+}
+
+/* ==========================================================================
+   Model plaza — the marketing banner becomes a compact catalog line
+   ========================================================================== */
+.plaza-overview {
+  display: block;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.plaza-overview-copy { display: none; }
+.plaza-overview-stats {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  column-gap: 10px;
+  row-gap: 2px;
+}
+.plaza-overview-stats > div {
+  min-width: 0;
+  padding: 0;
+  border-left: 0;
+  text-align: left;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+}
+.plaza-overview-stats > div:not(:first-child)::before {
+  content: "\00b7";
+  margin-right: 6px;
+  color: var(--muted-2);
+  font-weight: 700;
+}
+.plaza-overview-stats b,
+.plaza-overview-stats span { display: inline; margin: 0; }
+.plaza-overview-stats b {
+  color: var(--ink);
+  font-size: 11.5px;
+  font-family: var(--font-mono);
+}
+.plaza-overview-stats span { color: var(--muted); font-size: 11px; white-space: nowrap; }
+
+/* Group cards read like the catalog: neutral head, tight rows. */
+.plaza-group {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  box-shadow: none;
+  overflow: hidden;
+}
+.plaza-group-head { background: var(--surface-2); }
+.plaza-group-description p { background: var(--surface); }
+.plaza-model-title {
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 700;
+}
+
+/* Input price is the primary signal; output price stays neutral. */
+.plaza-price-chip { border-radius: var(--r-chip); }
+.plaza-price-chip.plaza-price-input {
+  background: var(--teal-soft);
+  border-color: color-mix(in srgb, var(--teal) 32%, var(--line));
+  color: var(--teal-deep);
+}
+.plaza-price-chip.plaza-price-output {
+  background: var(--surface-2);
+  border-color: var(--line);
+  color: var(--ink-2);
+}
+.plaza-price-chip small { color: inherit; opacity: .85; }
+.plaza-price-chip.plaza-price-output small { color: var(--muted); }
+.plaza-price-chip b { color: inherit; }
+.plaza-model:active { background: var(--surface-2); }
+
+/* Floating tab bar: a lighter shadow to match the card system. */
+.tabbar {
+  box-shadow:
+    0 10px 30px rgba(16, 24, 40, .10),
+    0 2px 6px rgba(16, 24, 40, .05);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-quality-item,
+  .dashboard-platform,
+  .plaza-model { transition: none; }
+}

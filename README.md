@@ -1,6 +1,6 @@
 # Pp API Mobile
 
-Pp API 的第三方 Android 和 iOS 客户端。应用使用原生容器和共享移动界面，不代表 Pp API 官方。当前版本为 `1.41.10`。
+Pp API 的第三方 Android 和 iOS 客户端。应用使用原生容器和共享移动界面，不代表 Pp API 官方。当前版本为 `1.42.0`。
 
 ## 功能
 
@@ -71,7 +71,7 @@ iOS 需要 macOS、Xcode 16 或更新版本；打开 `ios/PpApiMobile.xcodeproj`
 npm run version:check
 npm run version:bump -- patch --reason "修复后向兼容的缺陷"
 npm run version:tag
-npm run version:check-tag -- v1.41.10
+npm run version:check-tag -- v1.42.0
 ```
 
 脚本会同时更新唯一版本源 `version.json`、iOS 配置、README 和构建号历史。每次发布只能执行一个级别的 `patch`、`minor` 或 `major` 递增，不接受两段、四位、前导零、预发布或构建后缀。提交后只允许通过 `version:tag` 创建 annotated `vX.Y.Z` 标签。以该标签在本仓库创建正式 Release，上传 `Pp-API-android.apk` 和 `Pp-API-iOS-unsigned.ipa`；等待 GitHub 生成资产 SHA-256 后运行 `node tests/verify-release.mjs <vX.Y.Z> <APK路径>`。升级边界、发布流程和强制校验见 [VERSIONING.md](VERSIONING.md)。旧更新仓库已不可用；仍指向旧更新通道的客户端需先手动安装迁移版本，之后即可从本仓库检查更新。

@@ -1,9 +1,9 @@
 /* Pp API Android */
 :root,
 [data-theme="ocean"] {
-  --teal: #0873ca;
-  --teal-deep: #075ca1;
-  --teal-soft: rgba(8, 115, 202, .12);
+  --teal: #2563eb;
+  --teal-deep: #1d4ed8;
+  --teal-soft: rgba(37, 99, 235, .12);
   --hero-from: #1d3b50;
   --hero-to: #2f607a;
   --charcoal: #25292d;
@@ -70,7 +70,9 @@
   --muted: #9aa0a6;
   --muted-2: #8b9299;
   --line: #262b30;
-  --teal-soft: rgba(44, 145, 228, .18);
+  --teal: #7aa2ff;
+  --teal-deep: #5b8bff;
+  --teal-soft: rgba(122, 162, 255, .16);
   --orange: #f2994a;
   --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 30px rgba(0, 0, 0, .28);
   --bar-bg: rgba(14, 17, 19, .88);
@@ -89,7 +91,9 @@
     --muted: #9aa0a6;
     --muted-2: #8b9299;
     --line: #262b30;
-    --teal-soft: rgba(44, 145, 228, .18);
+    --teal: #7aa2ff;
+    --teal-deep: #5b8bff;
+    --teal-soft: rgba(122, 162, 255, .16);
     --orange: #f2994a;
     --shadow: 0 1px 2px rgba(0, 0, 0, .3), 0 10px 30px rgba(0, 0, 0, .28);
     --bar-bg: rgba(14, 17, 19, .88);
@@ -155,8 +159,8 @@ a { color: var(--teal); text-decoration: none; }
   background:
     linear-gradient(180deg, rgba(255, 255, 255, .12), transparent 78%),
     var(--bar-bg);
-  backdrop-filter: saturate(180%) blur(22px);
-  -webkit-backdrop-filter: saturate(180%) blur(22px);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   border-bottom: 1px solid transparent;
   transition: border-color .28s ease, background-color .28s ease, box-shadow .28s ease, transform .28s ease;
   z-index: 20;
@@ -293,7 +297,6 @@ main::-webkit-scrollbar { width: 0; }
   content: ""; position: absolute; left: 24px; right: 24px; top: 0; height: 42%; pointer-events: none;
   border-radius: 0 0 50% 50%;
   background: linear-gradient(180deg, rgba(255, 255, 255, .13), transparent);
-  filter: blur(5px);
   opacity: .34;
   z-index: 2;
 }
